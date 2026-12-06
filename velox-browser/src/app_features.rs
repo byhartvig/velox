@@ -445,6 +445,7 @@ impl BrowserController {
                 muted: false,
                 audible: false,
                 last_active_unix: now_unix(),
+                agent: false,
             },
         );
         self.activate_tab(&id);
@@ -696,8 +697,10 @@ impl BrowserController {
                 self.activate_tab(&id);
             }
             None => {
-                let home = self.config.privacy.homepage_url.clone();
-                self.open_tab(Some(home), None, true);
+                // An empty workspace starts on its dev server, else its home
+                let dev = self.config.spaces.iter().find(|s| s.id == space_id).map(|s| s.dev_url.clone()).unwrap_or_default();
+                let start = if dev.is_empty() { crate::settings_page::WORKSPACE_URL.to_string() } else { dev };
+                self.open_tab(Some(start), None, true);
             }
         }
         self.refresh_space_button();
@@ -883,6 +886,7 @@ impl BrowserController {
         }
         self.config.spaces.retain(|s| s.id != id);
         let _ = self.storage.remove_space_t3_pins(&id);
+        self.storage.remove_workspace_comments(&id);
         let _ = self.config.save(&velox_core::config_path());
         // Remove that space's cookies & storage from disk
         if let Ok(uuid) = uuid::Uuid::parse_str(&id) {
@@ -977,6 +981,7 @@ impl BrowserController {
             ("Ask all my tabs", "cmd:ask-tabs", "messages-square"),
             ("Workspace home", "cmd:workspace", "folder-kanban"),
             ("New T3 thread from this page", "cmd:t3-new:", "messages-square"),
+            ("Comment on this page", "cmd:comment", "message-circle"),
             ("Workspace notes", "cmd:space-notes", "notebook-pen"),
         ]
         .into_iter()
@@ -1154,6 +1159,7 @@ impl BrowserController {
                 self.ai_drawer.set_scope_all_tabs(true);
             }
             "space-notes" | "workspace" => self.open_workspace_home(),
+            "comment" => self.toggle_comment_mode(),
             c if c.starts_with("t3-new:") => {
                 let note = c.trim_start_matches("t3-new:").to_string();
                 self.hand_page_to_t3(&note, T3Destination::NewThread);
@@ -2280,6 +2286,10 @@ impl BrowserController {
             b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
             b.setImageHugsTitle(true);
             match self.favicons.get(&host_of(&t.url)) {
+                _ if t.agent => {
+                    b.setImage(icons::icon("bot", 14.0).as_deref());
+                    b.setContentTintColor(Some(&self.palette.accent));
+                }
                 Some(img) => b.setImage(Some(img)),
                 None => {
                     b.setImage(icons::icon("globe", 14.0).as_deref());

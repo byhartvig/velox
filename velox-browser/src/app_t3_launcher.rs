@@ -160,7 +160,7 @@ impl BrowserController {
             .t3_launcher_store(&origin)
             .ok()
             .and_then(|(store_id, store)| {
-                let probe = t3_live::Probe::new(self.mtm, &origin, generation, &store)?;
+                let probe = t3_live::Probe::new(self.mtm, &origin, generation, &store, None)?;
                 Some((store_id, probe))
             });
         let Some((store_id, probe)) = probe else {
@@ -609,7 +609,7 @@ fn finish_t3_probe(generation: u64, snapshot: Snapshot) {
                 T3Status::Disconnected,
                 Some("The configured T3 server is offline. Enter its address or refresh."),
             ),
-            Snapshot::Unavailable => (
+            Snapshot::Unavailable | Snapshot::Watch { .. } => (
                 T3Status::Error,
                 Some("Could not reach the configured T3 server. Open T3 or refresh to try again."),
             ),

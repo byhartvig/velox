@@ -166,11 +166,25 @@ Velox is a browser for working with T3 Code, organised by project. T3 is the one
   - The Inspector's **Send to** list starts with *New T3 thread*, then the pinned threads.
   - The composer on the workspace home.
   - Private tabs never hand anything over.
+- **Comment on the page** (⇧⌘M, `> Comment on this page`, or *Comment on …* on the workspace home):
+  - Click any element and say what should change. The comment is pinned to that element by a stable selector (`data-testid`, a unique id, else a tag path) and stored per workspace and page (`velox_core::comments`, tables `page_comments` and `comment_batches`).
+  - Clicks in comment mode never reach the page. Esc or *Done* leaves comment mode.
+  - *Send to T3* turns the page's drafts into one batch: a single T3 draft listing each comment with its element. Velox takes a *before* picture of the page.
+  - The overlay (`assets/comments.js`, `page_comments.rs`) runs in its own WebKit content world with its own message handler. Page scripts can't read the comments or post fake ones, and the overlay adds nothing to a page's DOM until it has something to show.
+- **Live status** comes from T3's read-only shell endpoint, which the T3 menu already uses (`t3_live` probe in *watch* mode), not from T3's WebSocket RPC:
+  - A batch waiting for Send binds to the first new thread created after it in the workspace's T3 project (`comments::bind`).
+  - It then follows that thread (`comments::advance`): *Waiting for Send* → *T3 is working* → *T3 needs you* (a question, approval or plan) / *Done* / *Problem*.
+  - When it's done, Velox reloads the page, takes an *after* picture and shows the agent's last message. *Looks good* closes the batch; *Not yet* puts the comments back as drafts.
+  - Drafts never sent within 30 minutes go back to the page.
+  - Live status needs a local T3 server. With hosted T3 a batch stays at *Waiting for Send*.
+  - Polling runs every 5 s only while a batch is live or the workspace home is open.
+- **Agent tabs**: tabs opened through `velox-mcp` are marked with a bot icon in the tab strip and *Agent* on the workspace home.
+- **A workspace is a place**: switching to an empty workspace opens its dev server, else its home.
 - **Workspace home** (`velox://workspace`, ⇧⌘E):
-  - Header and workspace switching: the name (editable inline), the T3 project · repo · dev server · links, and chips to switch workspaces.
-  - **T3**: a composer (*Open in T3*, ⌘↩), the pinned threads, the T3 project with *Detect*, the agent and model, and the connection.
-  - *Give T3 agents this browser*: in T3, Settings → Tools → Add server, with the bundled `velox-mcp` path to copy.
-  - **Project** fields, and the tabs open in the workspace.
+  - **In flight**: unsent comment drafts, and each batch with its comments, live status, the agent's report, before/after pictures and actions.
+  - **T3**: a composer (*Open in T3*, ⌘↩), the project's latest threads with live state, and pinned threads.
+  - The tabs open in the workspace, with agent tabs marked.
+  - **Setup**, folded once the T3 project and server are set: repo folder, dev server, T3 project (*Detect*), agent and model, T3 server, notes, links and the `velox-mcp` command for T3's Settings → Tools.
   - Page markup is `assets/workspace.html` on `pages_base.html`. Messages go through `on_workspace_message` (velox: origin only).
 - **T3 agents reach Velox through `velox-mcp`** (bundled in `Velox.app/Contents/MacOS`):
   - Workspace tools: `workspace_context` (start here), `list_workspaces`, `create_workspace`, `update_workspace` and `switch_workspace`. They are followed by the browser tools (`open_tab`, `get_page_content`, `capture_screenshot`, `eval_js`, …).

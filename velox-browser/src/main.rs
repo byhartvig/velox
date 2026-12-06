@@ -5,6 +5,7 @@ mod dock;
 mod media;
 mod mini_player;
 mod passwords;
+mod page_comments;
 mod downloads;
 mod overlays;
 mod command_bar;

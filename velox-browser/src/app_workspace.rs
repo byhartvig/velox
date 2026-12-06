@@ -115,7 +115,7 @@ impl BrowserController {
             .tabs
             .iter()
             .filter(|t| t.space_id == ws.id && t.url.starts_with("http"))
-            .map(|t| serde_json::json!({ "id": t.id, "title": t.title, "url": t.url }))
+            .map(|t| serde_json::json!({ "id": t.id, "title": t.title, "url": t.url, "agent": t.agent }))
             .collect();
         let pins: Vec<serde_json::Value> = self.t3_pins().iter().map(|p| serde_json::json!({ "id": p.id, "name": p.name() })).collect();
         let providers: Vec<serde_json::Value> = ws_core::T3_PROVIDERS.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": name })).collect();
@@ -141,6 +141,7 @@ impl BrowserController {
         st["workspaces"] = serde_json::json!(workspaces);
         st["tabs"] = serde_json::json!(tabs);
         st["icons"] = serde_json::json!(icons);
+        st["work"] = self.workspace_activity_state(&ws);
         st
     }
 
@@ -181,18 +182,21 @@ impl BrowserController {
         webview::eval_js_string(&wv, js, move |res| {
             let mut hand = hand.clone();
             hand.selection = res.ok().and_then(|raw| serde_json::from_str::<String>(&raw).ok().or(Some(raw))).unwrap_or_default();
-            with_controller(move |c| c.send_to_t3(hand, destination));
+            with_controller(move |c| {
+                c.send_to_t3(hand, destination);
+            });
         });
     }
 
     /// Opens a T3 draft with the handoff: in the T3 panel for a local server, else in T3's app.
-    fn send_to_t3(&mut self, hand: Handoff, destination: T3Destination) {
+    /// Opens the T3 draft. Returns whether it opened.
+    fn send_to_t3(&mut self, hand: Handoff, destination: T3Destination) -> bool {
         if self.current_workspace().is_some_and(|ws| ws.t3_repo.is_empty() && !ws.repo.is_empty()) {
             self.detect_workspace_t3_repo(false);
         }
         let Some(ws) = self.current_workspace() else {
             self.show_toast("Private tabs stay private. Switch to a workspace to send pages to T3.");
-            return;
+            return false;
         };
         let prompt = hand.prompt(&ws);
         let result = match destination {
@@ -216,8 +220,14 @@ impl BrowserController {
                 .map(|_| if ws.t3_repo.is_empty() { "Draft ready in T3. Pick the project, then press Send." } else { "Draft ready in T3. Press Send when it looks right." }),
         };
         match result {
-            Ok(message) => self.show_toast(message),
-            Err(e) => self.show_toast(&e),
+            Ok(message) => {
+                self.show_toast(message);
+                true
+            }
+            Err(e) => {
+                self.show_toast(&e);
+                false
+            }
         }
     }
 
@@ -272,7 +282,29 @@ pub fn on_workspace_message(wv: &WKWebView, json: &str) {
         let tab_id = c.tabs.iter().find(|t| t.web_view.as_ref().is_some_and(|w| Retained::as_ptr(w) as usize == wv_ptr)).map(|t| t.id.clone());
         let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
         match kind.as_str() {
-            "page-ready" => c.push_workspace_pages(),
+            "page-ready" => {
+                c.push_workspace_pages();
+                c.ensure_comment_watch(std::time::Duration::from_millis(300));
+            }
+            "batch-open" => c.open_batch_thread(v["id"].as_i64().unwrap_or(0)),
+            "batch-accept" | "batch-reopen" => {
+                let id = v["id"].as_i64().unwrap_or(0);
+                if c.current_workspace().is_some_and(|ws| c.storage.batch(id).is_some_and(|b| b.workspace == ws.id)) {
+                    c.close_comment_batch(id, kind == "batch-reopen");
+                }
+            }
+            "thread-open" => {
+                let id = text("id");
+                if c.comments.states.iter().any(|s| s.id == id) {
+                    c.open_t3_thread_id(&id);
+                }
+            }
+            "comment" => {
+                let url = text("url");
+                if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file:") {
+                    c.comment_on_url(&url);
+                }
+            }
             "open" => {
                 let url = text("url");
                 if url.starts_with("http") || url.starts_with("velox://") || url.starts_with("file:") {

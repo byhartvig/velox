@@ -460,6 +460,7 @@ pub fn build_tab_webview(
             }
         }
         crate::passwords::install(mtm, &ucc);
+        crate::page_comments::install(mtm, &ucc);
         if config.privacy.hide_cookie_banners {
             let cb = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),

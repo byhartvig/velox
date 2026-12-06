@@ -64,11 +64,46 @@ textarea { height: auto; min-height: 92px; padding: 9px 12px; line-height: 1.5; 
 .tabs img { width: 16px; height: 16px; margin-top: 2px; flex: none; border-radius: 4px; }
 .empty { color: var(--fg3); padding: 18px 0 4px; line-height: 1.6; }
 .note { padding: 40px 0; color: var(--fg3); text-align: center; }
+.work { display: flex; flex-direction: column; gap: 12px; }
+.bcard { border-radius: 16px; background: var(--muted); padding: 14px 16px; }
+.bcard .top { display: flex; align-items: center; gap: 10px; }
+.bcard .top .grow { flex: 1; min-width: 0; }
+.bcard .st { font-weight: 650; font-size: 14px; }
+.bcard .where { color: var(--fg3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bcard ol { margin: 10px 0 0; padding-left: 20px; color: var(--fg2); font-size: 13.5px; line-height: 1.55; }
+.bcard .rep { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); color: var(--fg2); font-size: 13px; line-height: 1.5; white-space: pre-wrap; max-height: 180px; overflow: auto; }
+.bcard .acts2 { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.shots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.shots figure { margin: 0; }
+.shots img { width: 100%; border-radius: 10px; display: block; box-shadow: 0 0 0 1px var(--line, rgba(0,0,0,.06)); background: var(--bg); }
+.shots figcaption { color: var(--fg3); font-size: 11.5px; font-weight: 600; margin-bottom: 5px; text-transform: uppercase; letter-spacing: .04em; }
+.sdot { width: 10px; height: 10px; border-radius: 5px; flex: none; background: var(--fg3); }
+.sdot.working { background: #2563EB; animation: blink 1.2s infinite; } .sdot.needs-you { background: #EA580C; } .sdot.done { background: #059669; } .sdot.failed { background: #DC2626; } .sdot.sending { background: #94A3B8; }
+@keyframes blink { 50% { opacity: .35; } }
+.draft { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 14px; border: 1.5px dashed var(--muted2); }
+.draft .grow { flex: 1; min-width: 0; }
+.draft .t { font-weight: 600; font-size: 14px; }
+.hero { border-radius: 16px; background: var(--muted); padding: 22px; display: flex; gap: 18px; align-items: center; }
+.hero .ic { width: 44px; height: 44px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }
+.hero .ic svg { width: 22px; height: 22px; }
+.hero .grow { flex: 1; }
+.hero .t { font-size: 15px; font-weight: 650; }
+.hero p { margin: 4px 0 0; color: var(--fg2); font-size: 13.5px; line-height: 1.5; }
+.live { color: var(--fg3); font-size: 12.5px; margin: 8px 2px 0; display: flex; align-items: center; gap: 6px; }
+.live svg { width: 13px; height: 13px; }
+.tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; background: var(--muted2); color: var(--fg2); white-space: nowrap; }
+.tag.working { color: #2563EB; } .tag.needs-you { color: #EA580C; } .tag.failed { color: #DC2626; }
+.tag.agent { background: var(--accent-soft); color: var(--accent); gap: 4px; } .tag.agent svg { width: 12px; height: 12px; }
+details.setup { margin-top: 44px; }
+details.setup > summary { font-size: 15px; color: var(--fg); font-weight: 650; }
+details.setup[open] > summary { margin-bottom: 18px; }
+.sub2 { color: var(--fg3); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 26px 0 12px; }
 </style>
 <div class="wrap" id="root"></div>
 <script>
 let S = null;
 const host = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch (e) { return u; } };
+const where = u => { try { const x = new URL(u); return x.host.replace(/^www\./, '') + (x.pathname === '/' ? '' : x.pathname); } catch (e) { return u; } };
 const field = (val, ph, onsave, extra) => {
   const i = h('input', { value: val || '', placeholder: ph, spellcheck: 'false' });
   i.addEventListener('keydown', e => { if (e.key === 'Enter') i.blur(); });
@@ -77,10 +112,32 @@ const field = (val, ph, onsave, extra) => {
 };
 const set = (f, v) => post({ kind: 'set', field: f, value: v });
 const ic = n => icon(S.icons.includes(n) ? n : 'folder-kanban');
+const btn = (label, onclick, cls, ico) => h('button', { class: 'btn' + (cls ? ' ' + cls : ''), onclick }, ico ? icon(ico) : null, label);
+const STATE = { working: 'Working', 'needs-you': 'Needs you', failed: 'Problem', idle: 'Idle' };
+
+function batchCard(b) {
+  const card = h('div', { class: 'bcard' },
+    h('div', { class: 'top' }, h('span', { class: 'sdot ' + b.status }),
+      h('div', { class: 'grow' }, h('div', { class: 'st' }, b.label), h('div', { class: 'where', title: b.page }, (b.title ? b.title + ' · ' : '') + where(b.page) + ' · ' + ago(b.updated)))),
+    h('ol', {}, b.comments.map(t => h('li', {}, t))),
+    b.report ? h('div', { class: 'rep' }, b.report) : null);
+  if (b.before || b.after) card.append(h('div', { class: 'shots' },
+    b.before ? h('figure', {}, h('figcaption', {}, 'Before'), h('img', { src: b.before, alt: 'Page before' })) : h('div'),
+    b.after ? h('figure', {}, h('figcaption', {}, 'After'), h('img', { src: b.after, alt: 'Page after' })) : h('div')));
+  const acts = h('div', { class: 'acts2' });
+  if (b.status === 'done' || b.status === 'failed') acts.append(btn('Looks good', () => post({ kind: 'batch-accept', id: b.id }), 'primary', 'check'),
+    btn('Not yet', () => post({ kind: 'batch-reopen', id: b.id }), '', 'rotate-ccw'));
+  if (b.thread || b.status === 'needs-you') acts.append(btn(b.status === 'needs-you' ? 'Answer in T3' : 'Open in T3', () => post({ kind: 'batch-open', id: b.id }), b.status === 'needs-you' ? 'primary' : '', 'external-link'));
+  acts.append(btn('View page', () => post({ kind: 'open', url: b.page, newTab: true })));
+  if (b.status === 'sending') acts.append(btn('Cancel', () => post({ kind: 'batch-reopen', id: b.id })));
+  card.append(acts);
+  return card;
+}
+
 function render(st) {
   S = st; const root = document.getElementById('root'); root.replaceChildren();
   if (st.private) { root.append(h('div', { class: 'note' }, 'Private browsing has no workspace. Nothing here is kept.')); return; }
-  const w = st.workspace, t3 = st.t3;
+  const w = st.workspace, t3 = st.t3, work = st.work || { activity: [], drafts: [], threads: [] };
   const provider = (t3.providers.find(p => p.id === w.t3_provider) || {}).name;
 
   // Header
@@ -89,19 +146,35 @@ function render(st) {
   name.addEventListener('change', () => name.value.trim() && set('name', name.value.trim()));
   const facts = h('div', { class: 'facts' },
     w.t3_repo ? h('span', { title: 'T3 project' }, icon('bot'), w.t3_repo) : h('span', {}, icon('bot'), 'No T3 project yet'),
-    w.repo ? h('span', { title: w.repo }, icon('folder'), w.repo) : null,
     w.dev_url ? h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: w.dev_url, newTab: true }); } }, icon('monitor'), host(w.dev_url)) : null,
-    (w.links || []).length ? h('span', {}, icon('link'), w.links.length + (w.links.length === 1 ? ' link' : ' links')) : null);
+    (w.links || []).map(l => h('a', { class: 'link', href: '#', title: l.url, onclick: e => { e.preventDefault(); post({ kind: 'open', url: l.url, newTab: true }); } }, icon('link'), l.name)));
   root.append(h('div', { class: 'head' }, h('div', { class: 'tile', style: 'background:' + w.color + '22;color:' + w.color }, ic(w.icon)), h('div', { class: 'grow' }, name, facts)));
-
   root.append(h('div', { class: 'switch' },
     st.workspaces.map(o => h('button', { class: 'chip' + (o.current ? ' on' : ''), title: o.current ? 'This workspace' : 'Switch to ' + o.name, onclick: () => !o.current && post({ kind: 'switch', id: o.id }) },
       h('span', { style: 'color:' + o.color }, ic(o.icon)), o.name)),
     h('button', { class: 'chip', onclick: () => post({ kind: 'new-workspace' }) }, icon('plus'), 'New workspace')));
 
+  // In flight: comment batches and drafts
+  const now = h('div', { class: 'section' }, h('h2', {}, 'In flight'));
+  const list = h('div', { class: 'work' });
+  for (const d of work.drafts) list.append(h('div', { class: 'draft' }, h('span', { style: 'color:var(--accent)' }, icon('message-circle')),
+    h('div', { class: 'grow' }, h('div', { class: 't' }, d.count + (d.count === 1 ? ' comment' : ' comments') + ' not sent yet'), h('div', { class: 'where meta', style: 'color:var(--fg3);font-size:12.5px' }, where(d.page))),
+    btn('Open page', () => post({ kind: 'comment', url: d.page }), 'primary')));
+  for (const b of work.activity) list.append(batchCard(b));
+  if (!work.drafts.length && !work.activity.length) {
+    const target = w.dev_url || (st.tabs[0] && st.tabs[0].url);
+    list.append(h('div', { class: 'hero' }, h('div', { class: 'ic' }, icon('mouse-pointer-click')),
+      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Point at what’s wrong'),
+        h('p', {}, 'Press ', h('span', { class: 'k' }, '⇧⌘M'), ' on any page, click an element and say what should change. Send the comments to T3 and follow the work here — Velox reloads the page when it’s done.')),
+      target ? btn('Comment on ' + host(target), () => post({ kind: 'comment', url: target }), 'primary') : null));
+  }
+  now.append(list);
+  if (work.problem && (work.activity.length || t3.origin)) now.append(h('div', { class: 'live' }, icon('circle-alert'), 'Live status: ' + work.problem));
+  root.append(now);
+
   // T3
   const t = h('div', { class: 'section' }, h('h2', {}, 'T3'));
-  const prompt = h('textarea', { placeholder: 'What should the agents do? Workspace notes, dev server and links are added for you.', spellcheck: 'false' });
+  const prompt = h('textarea', { placeholder: 'Ask T3 anything about this project…', spellcheck: 'false' });
   const go = h('button', { class: 'btn primary', title: 'Opens a draft in T3 — press Send there' }, icon('rocket'), 'Open in T3');
   const sync = () => { go.disabled = !prompt.value.trim(); }; sync();
   const send = () => { const v = prompt.value.trim(); if (v) { post({ kind: 't3-new', prompt: v }); prompt.value = ''; sync(); } };
@@ -109,16 +182,30 @@ function render(st) {
   prompt.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
   go.onclick = send;
   t.append(h('div', { class: 'compose' }, prompt, h('div', { class: 'bar' },
-    h('span', { class: 'to' }, 'New thread in ', h('b', {}, w.t3_repo || 'T3’s current project'), ' · ', h('b', {}, provider ? provider + (w.t3_model ? ' ' + w.t3_model : '') : 'T3’s default agent')),
-    go)));
-  t.append(h('p', { class: 'hint' }, 'The draft opens in T3 with the right project and model — review it and press Send there. On any page press ',
-    h('span', { class: 'k' }, '⇧⌘A'), ' to start a thread from that page, or send an element from the Inspector.'));
+    h('span', { class: 'to' }, 'New thread in ', h('b', {}, w.t3_repo || 'T3’s current project'), ' · ', h('b', {}, provider ? provider + (w.t3_model ? ' ' + w.t3_model : '') : 'T3’s default agent')), go)));
+  const rows = [];
+  for (const th of work.threads) rows.push(h('div', { class: 'task has-url' }, h('span', { class: 'sdot ' + th.state, style: 'margin-top:6px' }),
+    h('div', { class: 'body', onclick: () => post({ kind: 'thread-open', id: th.id }) }, h('div', { class: 't' }, th.title), th.message ? h('div', { class: 'meta', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, th.message) : null),
+    th.state !== 'idle' ? h('span', { class: 'tag ' + th.state }, STATE[th.state]) : null));
+  for (const p of t3.pins) rows.push(h('div', { class: 'task has-url' }, h('span', { style: 'margin-top:2px;color:var(--fg3)' }, icon('square-terminal')),
+    h('div', { class: 'body', onclick: () => post({ kind: 't3-pin', id: p.id }) }, h('div', { class: 't' }, p.name), h('div', { class: 'meta' }, 'Pinned · follow-ups from Velox land here')),
+    h('div', { class: 'acts' }, h('button', { class: 'ibtn', title: 'Unpin', onclick: () => post({ kind: 't3-unpin', id: p.id }) }, icon('x')))));
+  if (rows.length) t.append(h('div', { class: 'tasks', style: 'margin-top:14px' }, rows));
+  root.append(t);
 
-  if (t3.pins.length) t.append(h('div', { class: 'tasks', style: 'margin-top:16px' }, t3.pins.map(p => h('div', { class: 'task has-url' },
-    h('span', { style: 'margin-top:2px;color:var(--fg3)' }, icon('square-terminal')),
-    h('div', { class: 'body', title: 'Open this thread in T3', onclick: () => post({ kind: 't3-pin', id: p.id }) }, h('div', { class: 't' }, p.name), h('div', { class: 'meta' }, 'Pinned thread · follow-ups from Velox land here')),
-    h('div', { class: 'acts' }, h('button', { class: 'ibtn', title: 'Unpin', onclick: () => post({ kind: 't3-unpin', id: p.id }) }, icon('x')))))));
+  // Tabs
+  if (st.tabs.length) {
+    const tb = h('div', { class: 'section tabs' }, h('h2', {}, 'Open in this workspace · ' + st.tabs.length));
+    tb.append(h('div', { class: 'tasks' }, st.tabs.map(x => h('div', { class: 'task has-url' },
+      h('img', { src: 'https://' + host(x.url) + '/favicon.ico', alt: '', onerror: function () { this.style.visibility = 'hidden'; } }),
+      h('div', { class: 'body', onclick: () => post({ kind: 'tab', id: x.id }) }, h('div', { class: 't' }, x.title || x.url), h('div', { class: 'meta' }, host(x.url))),
+      x.agent ? h('span', { class: 'tag agent', title: 'Opened by a T3 agent' }, icon('bot'), 'Agent') : null))));
+    root.append(tb);
+  }
 
+  // Setup, folded once it's done
+  const setup = h('details', { class: 'setup section' }, h('summary', {}, icon('chevron-right'), 'Setup'));
+  if (!w.t3_repo || !t3.origin) setup.open = true;
   const agent = h('select', { 'aria-label': 'Agent' }, h('option', { value: '' }, 'T3 default'), t3.providers.map(p => h('option', { value: p.id }, p.name)));
   agent.value = w.t3_provider || '';
   agent.addEventListener('change', () => set('t3_provider', agent.value));
@@ -126,52 +213,33 @@ function render(st) {
   model.disabled = !w.t3_provider;
   model.addEventListener('keydown', e => { if (e.key === 'Enter') model.blur(); });
   model.addEventListener('change', () => set('t3_model', model.value.trim()));
-  const mcp = h('details', {}, h('summary', {}, icon('chevron-right'), 'Give T3 agents this browser'),
-    h('p', { class: 'hint' }, 'In T3: Settings → Tools → Add server. Name it ', h('span', { class: 'k' }, 'velox'),
-      ' and use this command. Every agent in T3 can then read this workspace, open and screenshot pages, and see your tabs.'),
-    h('div', { class: 'cmd' }, h('span', { class: 'lab' }, 'Command'), h('code', {}, t3.mcp),
-      h('button', { class: 'ibtn', title: 'Copy', onclick: () => post({ kind: 'copy', text: t3.mcp }) }, icon('copy'))));
-  t.append(h('div', { class: 'rows', style: 'margin-top:22px' },
-    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', {},
-      field(w.t3_repo, 'owner/repo', v => set('t3_repo', v), h('button', { class: 'btn', title: 'Read it from the repo folder’s git remote', onclick: () => post({ kind: 't3-detect' }) }, 'Detect')),
-      h('div', { class: 'sub' }, 'The GitHub repo (or git URL) of the project in T3. New threads open there.'))),
-    h('div', { class: 'row' }, h('label', {}, 'Agent & model'), h('div', { class: 'field' }, agent, model)),
-    h('div', { class: 'row' }, h('label', {}, 'Connection'), h('div', {},
-      h('div', { class: 'field' }, h('input', { value: t3.origin || '', placeholder: 'Not connected', readonly: '', tabindex: '-1' }),
-        h('button', { class: 'btn', onclick: () => post({ kind: 't3-connect' }) }, t3.origin ? 'Change…' : 'Connect…'),
-        t3.origin ? h('button', { class: 'btn', onclick: () => post({ kind: 't3-open' }) }, icon('external-link'), 'Open T3') : null),
-      t3.origin && !t3.local ? h('div', { class: 'sub' }, 'Remote T3 — drafts open in your default browser.') : null)),
-    h('div', { class: 'row' }, h('label', {}, ''), mcp)));
-  root.append(t);
-
-  // Project
-  const pr = h('div', { class: 'section' }, h('h2', {}, 'Project'));
   const notes = h('textarea', { placeholder: 'Stack, conventions, what “done” means, accounts to use… Added to every T3 draft from this workspace.', spellcheck: 'false' });
   notes.value = w.notes || '';
   notes.addEventListener('change', () => set('notes', notes.value));
   const lname = h('input', { placeholder: 'Name', style: 'flex:0 0 140px' }), lurl = h('input', { placeholder: 'https://…', spellcheck: 'false' });
   const addLink = () => { if (lurl.value.trim()) { post({ kind: 'link-add', name: lname.value.trim(), url: lurl.value.trim() }); lname.value = ''; lurl.value = ''; } };
   lurl.addEventListener('keydown', e => { if (e.key === 'Enter') addLink(); });
-  pr.append(h('div', { class: 'rows' },
-    h('div', { class: 'row' }, h('label', {}, 'Repo folder'), field(w.repo, '~/code/my-app', v => set('repo', v),
-      h('button', { class: 'btn', onclick: () => post({ kind: 'choose-repo' }) }, 'Choose…'))),
-    h('div', { class: 'row' }, h('label', {}, 'Dev server'), field(w.dev_url, 'http://localhost:3000', v => set('dev_url', v),
-      w.dev_url ? h('button', { class: 'btn', onclick: () => post({ kind: 'open', url: w.dev_url, newTab: true }) }, icon('external-link'), 'Open') : null)),
+  setup.append(h('div', { class: 'rows' },
+    h('div', { class: 'row' }, h('label', {}, 'Repo folder'), field(w.repo, '~/code/my-app', v => set('repo', v), btn('Choose…', () => post({ kind: 'choose-repo' })))),
+    h('div', { class: 'row' }, h('label', {}, 'Dev server'), field(w.dev_url, 'http://localhost:3000', v => set('dev_url', v))),
+    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', {},
+      field(w.t3_repo, 'owner/repo', v => set('t3_repo', v), h('button', { class: 'btn', title: 'Read it from the repo folder’s git remote', onclick: () => post({ kind: 't3-detect' }) }, 'Detect')),
+      h('div', { class: 'sub' }, 'New threads open in this T3 project. Detected from the repo folder.'))),
+    h('div', { class: 'row' }, h('label', {}, 'Agent & model'), h('div', { class: 'field' }, agent, model)),
+    h('div', { class: 'row' }, h('label', {}, 'T3 server'), h('div', {},
+      h('div', { class: 'field' }, h('input', { value: t3.origin || '', placeholder: 'Not connected', readonly: '', tabindex: '-1' }),
+        btn(t3.origin ? 'Change…' : 'Connect…', () => post({ kind: 't3-connect' })),
+        t3.origin ? btn('Open T3', () => post({ kind: 't3-open' }), '', 'external-link') : null),
+      h('div', { class: 'sub' }, t3.origin && !t3.local ? 'Remote T3: drafts open in your browser, and live status isn’t available.' : 'A local T3 server gives live status on every comment.'))),
     h('div', { class: 'row' }, h('label', {}, 'Notes'), notes),
     h('div', { class: 'row' }, h('label', {}, 'Links'), h('div', {},
       (w.links || []).length ? h('div', { class: 'links', style: 'margin-bottom:8px' }, w.links.map(l => h('span', { class: 'chip', title: l.url },
         h('a', { href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: l.url, newTab: true }); } }, l.name),
         h('button', { class: 'ibtn', title: 'Remove', onclick: () => post({ kind: 'link-remove', url: l.url }) }, icon('x'))))) : null,
-      h('div', { class: 'field' }, lname, lurl, h('button', { class: 'btn', onclick: addLink }, icon('plus'), 'Pin'))))));
-  root.append(pr);
-
-  // Tabs
-  if (st.tabs.length) {
-    const tb = h('div', { class: 'section tabs' }, h('h2', {}, 'Open in this workspace · ' + st.tabs.length));
-    tb.append(h('div', { class: 'tasks' }, st.tabs.map(x => h('div', { class: 'task has-url' },
-      h('img', { src: 'https://' + host(x.url) + '/favicon.ico', alt: '', onerror: function () { this.style.visibility = 'hidden'; } }),
-      h('div', { class: 'body', onclick: () => post({ kind: 'tab', id: x.id }) }, h('div', { class: 't' }, x.title || x.url), h('div', { class: 'meta' }, host(x.url)))))));
-    root.append(tb);
-  }
+      h('div', { class: 'field' }, lname, lurl, btn('Pin', addLink, '', 'plus')))),
+    h('div', { class: 'row' }, h('label', {}, 'Browser tools'), h('div', {},
+      h('div', { class: 'sub', style: 'margin:7px 0 0' }, 'Let T3 agents open, read and screenshot pages: in T3, Settings → Tools → Add server, name it ', h('span', { class: 'k' }, 'velox'), ', with this command.'),
+      h('div', { class: 'cmd' }, h('code', {}, t3.mcp), h('button', { class: 'ibtn', title: 'Copy', onclick: () => post({ kind: 'copy', text: t3.mcp }) }, icon('copy')))))));
+  root.append(setup);
 }
 </script>

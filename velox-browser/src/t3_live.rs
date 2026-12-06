@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 const DESCRIPTOR: &str = "/.well-known/t3/environment";
-const MAX_RESULT_BYTES: usize = 180_000;
+const MAX_RESULT_BYTES: usize = 600_000;
 
 // Contracts: packages/contracts/src/{environmentHttp,environment,orchestrationV2}.ts.
 // This sends two fixed GETs, with no redirects. Only menu metadata leaves the probe world.
@@ -72,6 +72,43 @@ try {
         return result('unsupported');
     }
     const projects = new Map(shell.projects.map((project) => [project.id, label(project.title, 150)]));
+    const W = typeof watch === 'string' && watch ? JSON.parse(watch) : null;
+    if (W) {
+        // Velox follows the threads its comments became (velox_core::comments::ThreadState)
+        const at = (value) => typeof value === 'string' ? value : undefined;
+        const running = ['preparing', 'queued', 'starting', 'running', 'waiting'];
+        const ids = new Set(Array.isArray(W.ids) ? W.ids : []);
+        const since = Number(W.since) || 0;
+        const project = typeof W.project === 'string' ? W.project : '';
+        const live = shell.threads.filter((thread) => id(thread.id) && thread.archivedAt == null && thread.deletedAt == null
+            && thread.lineage && thread.lineage.relationshipToParent !== 'subagent' && !thread.lineage.sideChat
+            && !thread.lineage.workflowStep && thread.delegatedFrom == null);
+        const inProject = (thread) => project !== '' && (projects.get(thread.projectId) || '').toLowerCase() === project;
+        const recent = live.filter(inProject).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 12);
+        const picked = new Map();
+        for (const thread of live) {
+            if (ids.has(thread.id) || (since > 0 && Date.parse(thread.createdAt) >= since)) picked.set(thread.id, thread);
+        }
+        for (const thread of recent) picked.set(thread.id, thread);
+        const message = (thread) => thread.latestVisibleMessage && thread.latestVisibleMessage.role === 'assistant'
+            ? label(thread.latestVisibleMessage.text, 1200) || undefined : undefined;
+        const states = Array.from(picked.values()).slice(0, 200).map((thread) => ({
+            id: thread.id,
+            title: label(thread.title, 240) || 'Untitled thread',
+            project: projects.get(thread.projectId) || undefined,
+            status: label(thread.status, 32) || undefined,
+            active: thread.activityRunStatus != null || running.includes(thread.status),
+            needsYou: thread.pendingRuntimeRequest != null || thread.hasActionableProposedPlan === true,
+            created: at(thread.createdAt),
+            completed: at(thread.latestRunCompletedAt),
+            userAt: at(thread.latestUserMessageAt),
+            updated: at(thread.updatedAt),
+            message: message(thread),
+            error: label(thread.lastError, 600) || undefined,
+        }));
+        return JSON.stringify({kind: 'watch', environmentId: descriptor.environmentId, states,
+            recent: recent.map((thread) => thread.id)});
+    }
     const rank = (status) => ['queued', 'preparing', 'starting', 'running', 'waiting'].includes(status) ? 1 : 0;
     const rows = shell.threads.filter((thread) => id(thread.id) && thread.archivedAt == null
         && thread.deletedAt == null && thread.lineage && thread.lineage.relationshipToParent !== 'subagent'
@@ -148,6 +185,15 @@ pub enum Snapshot {
         has_projects: bool,
         threads: Vec<Thread>,
     },
+    /// Watch mode: the states of followed and recent project threads
+    Watch {
+        #[serde(rename = "environmentId")]
+        environment_id: String,
+        states: Vec<velox_core::comments::ThreadState>,
+        /// Ids of the workspace project's latest threads, newest first
+        #[serde(default)]
+        recent: Vec<String>,
+    },
     Pairing,
     Forbidden,
     Offline,
@@ -186,6 +232,16 @@ struct ProbeState {
     url: String,
     origin: String,
     generation: u64,
+    /// JSON arguments for watch mode; empty for the T3 menu
+    watch: String,
+}
+
+fn deliver(generation: u64, watching: bool, snapshot: Snapshot) {
+    if watching {
+        crate::app::on_t3_watch_result(generation, snapshot);
+    } else {
+        crate::app::on_t3_probe_result(generation, snapshot);
+    }
 }
 
 define_class!(
@@ -241,7 +297,7 @@ define_class!(
                 WKNavigationResponsePolicy::Cancel
             },));
             if !allowed {
-                crate::app::on_t3_probe_result(self.ivars().generation, Snapshot::Unsupported);
+                deliver(self.ivars().generation, !self.ivars().watch.is_empty(), Snapshot::Unsupported);
             }
         }
 
@@ -251,15 +307,19 @@ define_class!(
                 return;
             }
             let generation = self.ivars().generation;
+            let watching = !self.ivars().watch.is_empty();
             let origin = NSString::from_str(&self.ivars().origin);
-            let args =
-                NSDictionary::from_slices(&[&*NSString::from_str("expectedOrigin")], &[&***origin]);
+            let watch = NSString::from_str(&self.ivars().watch);
+            let args = NSDictionary::from_slices(
+                &[&*NSString::from_str("expectedOrigin"), &*NSString::from_str("watch")],
+                &[&***origin, &***watch],
+            );
             isolated_script(view, self.mtm(), READ_THREADS, &args, move |result| {
                 let snapshot = result
                     .filter(|s| s.len() <= MAX_RESULT_BYTES)
                     .and_then(|s| serde_json::from_str::<Snapshot>(&s).ok())
                     .unwrap_or(Snapshot::Unavailable);
-                crate::app::on_t3_probe_result(generation, snapshot);
+                deliver(generation, watching, snapshot);
             });
         }
 
@@ -293,7 +353,7 @@ impl ProbeDelegate {
 
     fn report_failure(&self, error: &NSError) {
         if error.code() != -999 {
-            crate::app::on_t3_probe_result(self.ivars().generation, Snapshot::Offline);
+            deliver(self.ivars().generation, !self.ivars().watch.is_empty(), Snapshot::Offline);
         }
     }
 }
@@ -304,6 +364,7 @@ impl Probe {
         origin: &str,
         generation: u64,
         store: &WKWebsiteDataStore,
+        watch: Option<String>,
     ) -> Option<Self> {
         let url = Url::parse(origin).ok()?.join(DESCRIPTOR).ok()?;
         unsafe {
@@ -312,6 +373,7 @@ impl Probe {
                     url: url.to_string(),
                     origin: origin.to_owned(),
                     generation,
+                    watch: watch.unwrap_or_default(),
                 })),
                 init
             ];

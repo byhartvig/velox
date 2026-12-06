@@ -116,6 +116,8 @@ pub struct TabEntry {
     /// Currently playing media (polled from WebKit)
     pub audible: bool,
     pub last_active_unix: i64,
+    /// Opened by a T3 agent through velox-mcp
+    pub agent: bool,
 }
 
 const SIDE_TABS_WIDTH: CGFloat = 230.0;
@@ -219,6 +221,7 @@ pub struct BrowserController {
     brief_loading: bool,
     t3_panel: Option<T3Panel>,
     t3_launcher: T3Launcher,
+    comments: CommentWatch,
     inspector: InspectorSession,
     review: ReviewDrawer,
     ipc_screenshot: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -839,6 +842,11 @@ define_class!(
         #[unsafe(method(onWorkspaceHome:))]
         fn on_workspace_home(&self, _s: Option<&NSObject>) {
             with_controller(|c| c.open_workspace_home());
+        }
+
+        #[unsafe(method(onCommentMode:))]
+        fn on_comment_mode(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.toggle_comment_mode());
         }
 
         #[unsafe(method(onHandToAgent:))]
@@ -1515,6 +1523,7 @@ pub fn run_browser() {
         usage_loading: false,
         t3_panel: None,
         t3_launcher: T3Launcher::default(),
+        comments: CommentWatch::default(),
         inspector: InspectorSession::default(),
         review: ReviewDrawer::default(),
         ipc_screenshot: Default::default(),
@@ -1585,6 +1594,7 @@ pub fn run_browser() {
                 muted: false,
                 audible: false,
                 last_active_unix: st.last_active_at,
+                agent: false,
             });
             if Some(&ctrl.tabs[idx].id) == first_in_space.as_ref() {
                 let first_id = ctrl.tabs[idx].id.clone();
@@ -2878,6 +2888,10 @@ impl BrowserController {
                     }
                     let host = host_of(&tab.url);
                     match self.favicons.get(&host) {
+                        _ if tab.agent => {
+                            title_btn.setImage(icons::icon("bot", 14.0).as_deref());
+                            title_btn.setContentTintColor(Some(&self.palette.accent));
+                        }
                         Some(img) => title_btn.setImage(Some(img)),
                         None => {
                             title_btn.setImage(icons::icon("globe", 14.0).as_deref());
@@ -2887,6 +2901,8 @@ impl BrowserController {
                     if is_hibernated {
                         title_btn.setAlphaValue(0.72);
                         title_btn.setToolTip(Some(&NSString::from_str(&format!("{raw_title}\nSleeping — click to wake"))));
+                    } else if tab.agent {
+                        title_btn.setToolTip(Some(&NSString::from_str(&format!("{raw_title}\nOpened by a T3 agent"))));
                     } else {
                         title_btn.setToolTip(Some(&NSString::from_str(&raw_title)));
                     }
@@ -3180,6 +3196,7 @@ impl BrowserController {
             muted: false,
             audible: false,
             last_active_unix: now_unix(),
+            agent: false,
         });
         if activate || self.active_tab_id.is_none() {
             self.activate_tab(&id);
@@ -4066,6 +4083,12 @@ fn handle_ipc_on_main(req: IpcRequest, reply: mpsc::Sender<IpcResponse>) {
             activate,
         } => {
             let tab = c.open_tab(url, group_id, activate.unwrap_or(true));
+            // Tabs opened over IPC come from agents (velox-mcp): mark them
+            if let Some(t) = c.tabs.iter_mut().find(|t| t.id == tab.id) {
+                t.agent = true;
+            }
+            c.rebuild_tab_strip();
+            c.push_workspace_pages();
             let _ = reply.send(IpcResponse::success(tab));
         }
         IpcRequest::CloseTab { tab_id } => {
@@ -4601,6 +4624,7 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
     add_menu_item(mtm, &file_menu, "New Workspace…", sel!(onNewSpace:), "", Some(target_obj), None);
     add_menu_item(mtm, &file_menu, "Workspace Home", sel!(onWorkspaceHome:), "e", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &file_menu, "Hand to Agent…", sel!(onHandToAgent:), "a", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &file_menu, "Comment on Page", sel!(onCommentMode:), "m", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &file_menu, "Copy Screenshot of Page", sel!(onScreenshot:), "s", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &edit_menu, "Find…", sel!(onFind:), "f", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &edit_menu, "Find Next", sel!(onFindNext:), "g", Some(target_obj), Some(cmd));
@@ -4860,6 +4884,7 @@ include!("app_t3.rs");
 include!("app_t3_launcher.rs");
 include!("app_review.rs");
 include!("app_workspace.rs");
+include!("app_comments.rs");
 
 /// Splits "the auth PR from yesterday" into search words + a start time (unix seconds).
 fn content_query(q: &str) -> (String, Option<i64>) {
