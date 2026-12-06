@@ -115,7 +115,7 @@ impl T3Pin {
 }
 
 pub struct BrowserStorage {
-    pub(crate) conn: Connection,
+    conn: Connection,
 }
 
 impl BrowserStorage {
@@ -253,7 +253,6 @@ impl BrowserStorage {
         ] {
             let _ = self.conn.execute(col, []);
         }
-        crate::workspace::init_schema(&self.conn)?;
         Ok(())
     }
 

@@ -146,14 +146,34 @@ Aligned with Linear, Vercel, OpenAI, and Notion aesthetics on native macOS AppKi
 - `#review[data-state]` is idle|loading|ready|error|revoked. Elements with `[data-show="…"]` are visible only in the listed states. Ready shows the viewport selector, baseline and latest table, and **Check again**. `#review[data-shared="true"]` replaces **Add to T3 draft** with **Revoke** and shows the destination. Error offers **Try again**. Revoked offers **New review**. `#share[data-state]` is loading|empty|ready|error. `#status[data-tone]` is idle|busy|ok|changed|error|revoked with a text label. `#viewport[data-preset]` mirrors the native `name=viewport` radios with `data-preset`, `data-width`, and `data-height`.
 - Clone rows from `#tpl-check` into `#result-rows`. Each `tr[data-level]` uses same|changed|issue|unknown and the cells `.lab .det .baseline .latest .delta`. Empty cells render “—”. Risk colour is reserved for `issue`. Esc and `#review-close` close the drawer. `prefers-reduced-motion` disables motion. Populate text with `textContent`.
 
-## Workspaces & the agent inbox (2026-12-06)
+## Workspaces & T3 (2026-12-06)
 
-Velox is a browser for working *with* agents, organised by project. This replaces the T3 handoff (Review preview → pick a T3 chat → "Add to T3 draft" → switch apps → pick the `Codex · Velox Review` provider → send), which tied every handoff to one app, a patched settings file and the clipboard.
+Velox is a browser for working with T3 Code, organised by project. T3 is the one agent hub (several providers and models, threads, worktrees). Velox's job is to keep each project's context together and hand pages to T3 without the old flow: Review preview → pick a chat → "Add to T3 draft" → switch apps → pick a provider → send.
 
-- **A workspace is a project.** Spaces became workspaces: each keeps its own cookies and logins, tabs and dock apps (as before) plus a **repo folder**, a **dev server URL**, **pinned links** and **notes for agents** (`SpaceConfig.repo/dev_url/links/ai_context`). The space button is always shown; its menu has *Workspace home*, *New workspace…*, *Delete this workspace*.
-- **Workspace home** (`velox://workspace`, ⇧⌘E, or the dock button that used to be T3): name (editable inline), repo · dev server · links, a chip row to switch workspaces (with a count of tasks waiting on you), the **agent inbox**, **Agents** (start one, or connect any agent for good), **Project** fields, and the tabs open in the workspace. Page markup is `assets/workspace.html` on `pages_base.html`; messages go through `on_workspace_message` (velox: origin only).
-- **Hand to agent** (⇧⌘A or `> agent <note>`): the current page, the selection and a text excerpt become a task in the current workspace's inbox. `> Hand this page to <workspace>` sends it to another workspace. The Inspector's **Send to** list starts with *Agent inbox · <workspace>* (the default), so a picked element (selector, box, styles, React component) goes straight in. Private tabs never hand anything over.
-- **Task states**: `open` → `working` (an agent claimed it) → `done` or `blocked` (the agent needs you; shown as *Needs you*), and `archived` when you clear it. Done and blocked tasks sort first and show the agent's report; ↺ sends a task back to agents, ✓ archives it. A report arriving shows a toast ("claude-code finished …" / "… needs you: …") and highlights the dock button.
-- **Agents connect through `velox-mcp`** (now bundled in `Velox.app/Contents/MacOS`). Agent-facing tools: `workspace_context` (start here), `task_claim`, `task_report`, `task_list`, `task_create`, `list_workspaces`, `create_workspace`, `update_workspace`, `switch_workspace`, then the existing browser tools (`open_tab`, `get_page_content`, `capture_screenshot`, `eval_js`, …). Workspace tools default to `VELOX_WORKSPACE`, else the workspace open in the browser. The agent's name comes from the MCP client info. When the browser isn't running, inbox and workspace tools read and write the config and database directly (`velox_core::workspace::handle` is shared by both paths), so an agent can finish and report while Velox is closed.
-- **Start an agent**: *Start Claude Code* / *Start Codex* opens Terminal in the repo with the CLI attached to `velox-mcp` for that session only (`claude --mcp-config …` / `codex -c mcp_servers.velox…`, with `VELOX_WORKSPACE` set) and a first prompt to work through the inbox. Nothing in the agent's own settings is changed. *Connect any agent for good* lists `claude mcp add …`, `codex mcp add …` and a generic MCP JSON snippet with copy buttons; T3 Code, Cursor and others use the snippet.
-- **T3 Code is opt-in** (Settings → Assistant → Integrations → T3 Code, `integrations.t3`, off by default). When on, the dock slot is the T3 launcher again and Review preview drafts into T3 as before. When off, Review preview opens the Inspector instead, and pinned T3 threads are hidden.
+- **A workspace is a project.** Spaces became workspaces. Each keeps its own cookies and logins, tabs and dock apps (as before). It also has a **repo folder**, a **dev server URL**, **pinned links**, **notes** (`SpaceConfig.repo/dev_url/links/ai_context`) and its **T3 target**:
+  - `t3_repo` is the T3 project, as `owner/name` for GitHub or a git URL. It is detected from the repo folder's `origin` remote.
+  - `t3_provider` and `t3_model`; empty means T3's default.
+  - The space button is always shown. Its menu has *Workspace home*, *New workspace…* and *Delete this workspace*.
+- **Handoff uses T3's prompt links**, with no clipboard and no DOM injection:
+  - A new thread is `<t3>/new?prompt=…&repo=…&provider=…&model=…`. It opens a draft in that project with that agent; you press Send in T3.
+  - A follow-up to a pinned thread is `<t3>/<env>/<thread>?prompt=…`.
+  - The prompt is built by `workspace::Handoff::prompt`: note, page title and URL, selection, the Inspector element, then the workspace notes, dev server and links.
+  - The prompt is capped at T3's 8,000 characters, and hidden characters are stripped.
+  - A local T3 opens in the T3 panel. A remote one opens in the default browser.
+- **Entry points:**
+  - ⇧⌘A or `> agent <note>`: a new T3 thread from this page. The command bar also offers *Add to "<pinned thread>"*.
+  - The T3 dock menu: *New Thread from This Page…* and *Workspace Home*.
+  - The Inspector's **Send to** list starts with *New T3 thread*, then the pinned threads.
+  - The composer on the workspace home.
+  - Private tabs never hand anything over.
+- **Workspace home** (`velox://workspace`, ⇧⌘E):
+  - Header and workspace switching: the name (editable inline), the T3 project · repo · dev server · links, and chips to switch workspaces.
+  - **T3**: a composer (*Open in T3*, ⌘↩), the pinned threads, the T3 project with *Detect*, the agent and model, and the connection.
+  - *Give T3 agents this browser*: in T3, Settings → Tools → Add server, with the bundled `velox-mcp` path to copy.
+  - **Project** fields, and the tabs open in the workspace.
+  - Page markup is `assets/workspace.html` on `pages_base.html`. Messages go through `on_workspace_message` (velox: origin only).
+- **T3 agents reach Velox through `velox-mcp`** (bundled in `Velox.app/Contents/MacOS`):
+  - Workspace tools: `workspace_context` (start here), `list_workspaces`, `create_workspace`, `update_workspace` and `switch_workspace`. They are followed by the browser tools (`open_tab`, `get_page_content`, `capture_screenshot`, `eval_js`, …).
+  - Workspace tools default to `VELOX_WORKSPACE`, else the workspace open in the browser.
+  - When the browser isn't running, they read and write the config directly. `velox_core::workspace::handle` serves both paths.
+- **Review preview** still drafts into the active review thread as before.

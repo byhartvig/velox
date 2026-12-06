@@ -822,6 +822,7 @@ define_class!(
             with_controller(|c| match tag {
                 -1 => c.open_command_bar(None, "> workspace "),
                 -2 => c.delete_current_space(),
+                -3 => c.open_workspace_home(),
                 i => {
                     if let Some(id) = c.config.spaces.get(i as usize).map(|s| s.id.clone()) {
                         c.switch_space(&id);

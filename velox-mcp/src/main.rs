@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use velox_core::config::CustomFocusMod;
 use velox_core::ipc::{IpcRequest, IpcResponse};
-use velox_core::workspace::{TaskOutcome, WorkspaceRequest};
+use velox_core::workspace::{WorkspacePatch, WorkspaceRequest};
 
 mod review;
 
@@ -26,7 +26,6 @@ fn main() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let mut client = String::new();
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else { break };
@@ -53,7 +52,6 @@ fn main() {
 
         let response = match method {
             "initialize" => {
-                client = params["clientInfo"]["name"].as_str().unwrap_or("").chars().take(64).collect();
                 json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -94,7 +92,7 @@ fn main() {
                     .and_then(|n| n.as_str())
                     .unwrap_or_default();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let call_result = handle_tool_call(name, args, &client);
+                let call_result = handle_tool_call(name, args);
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -265,8 +263,7 @@ fn workspace_arg(args: &Value) -> Option<String> {
     opt_str(args, "workspace").filter(|w| !w.trim().is_empty()).or_else(default_workspace)
 }
 
-fn workspace_request(name: &str, args: &Value, client: &str) -> Option<Result<WorkspaceRequest, String>> {
-    let agent = || opt_str(args, "agent").or_else(|| (!client.is_empty()).then(|| client.to_string()));
+fn workspace_request(name: &str, args: &Value) -> Option<Result<WorkspaceRequest, String>> {
     Some(match name {
         "list_workspaces" => Ok(WorkspaceRequest::List),
         "workspace_context" => Ok(WorkspaceRequest::Context { workspace: workspace_arg(args) }),
@@ -283,47 +280,26 @@ fn workspace_request(name: &str, args: &Value, client: &str) -> Option<Result<Wo
             };
             add_link.map(|add_link| WorkspaceRequest::Update {
                 workspace: workspace_arg(args),
-                name: opt_str(args, "name"),
-                notes: opt_str(args, "notes"),
-                repo: opt_str(args, "repo"),
-                dev_url: opt_str(args, "dev_url"),
-                add_link,
-                remove_link: opt_str(args, "remove_link"),
+                patch: WorkspacePatch {
+                    name: opt_str(args, "name"),
+                    notes: opt_str(args, "notes"),
+                    repo: opt_str(args, "repo"),
+                    dev_url: opt_str(args, "dev_url"),
+                    t3_repo: opt_str(args, "t3_repo"),
+                    t3_provider: None,
+                    t3_model: None,
+                    add_link,
+                    remove_link: opt_str(args, "remove_link"),
+                },
             })
         }
         "switch_workspace" => req_str(args, "workspace").map(|workspace| WorkspaceRequest::Switch { workspace }),
-        "task_list" => Ok(WorkspaceRequest::TaskList { workspace: workspace_arg(args), status: opt_str(args, "status") }),
-        "task_create" => req_str(args, "title").map(|title| WorkspaceRequest::TaskCreate {
-            workspace: workspace_arg(args),
-            title,
-            note: opt_str(args, "note"),
-            url: opt_str(args, "url"),
-            context: opt_str(args, "context"),
-        }),
-        "task_claim" => Ok(WorkspaceRequest::TaskClaim {
-            workspace: workspace_arg(args),
-            id: args.get("id").and_then(|v| v.as_i64()),
-            agent: agent(),
-        }),
-        "task_report" => {
-            let id = args.get("id").and_then(|v| v.as_i64()).ok_or_else(|| "Missing integer `id`.".to_string());
-            let outcome = args
-                .get("outcome")
-                .cloned()
-                .ok_or_else(|| "Missing `outcome` (done or blocked).".to_string())
-                .and_then(|v| serde_json::from_value::<TaskOutcome>(v).map_err(|_| "`outcome` must be done or blocked.".to_string()));
-            let summary = req_str(args, "summary");
-            match (id, outcome, summary) {
-                (Ok(id), Ok(outcome), Ok(summary)) => Ok(WorkspaceRequest::TaskReport { id, outcome, summary, agent: agent() }),
-                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
-            }
-        }
         _ => return None,
     })
 }
 
 /// Through the browser when it runs; straight to the config and database when it doesn't,
-/// so agents can read the inbox and report while the browser is closed.
+/// so agents can read a workspace while the browser is closed.
 fn run_workspace(request: WorkspaceRequest) -> Result<Value, String> {
     if std::os::unix::net::UnixStream::connect(velox_core::ipc_socket_path()).is_ok() {
         let resp = send_ipc(IpcRequest::Workspace { request })?;
@@ -331,16 +307,27 @@ fn run_workspace(request: WorkspaceRequest) -> Result<Value, String> {
     }
     let path = velox_core::config_path();
     let mut cfg = velox_core::config::VeloxConfig::load_or_default(&path);
-    let storage = velox_core::storage::BrowserStorage::open(&velox_core::db_path())?;
-    let out = velox_core::workspace::handle(request, &mut cfg, &storage, None)?;
+    let new_id = || {
+        // A UUID, so the browser can give the workspace its own WebKit store later
+        let mut b = [0u8; 16];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let _ = f.read_exact(&mut b);
+        }
+        b[6] = (b[6] & 0x0f) | 0x40;
+        b[8] = (b[8] & 0x3f) | 0x80;
+        let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
+        format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    };
+    let out = velox_core::workspace::handle(request, &mut cfg, None, new_id)?;
     if out.config_changed {
         cfg.save(&path)?;
     }
     Ok(out.data)
 }
 
-fn handle_tool_call(name: &str, args: Value, client: &str) -> Value {
-    if let Some(request) = workspace_request(name, &args, client) {
+fn handle_tool_call(name: &str, args: Value) -> Value {
+    if let Some(request) = workspace_request(name, &args) {
         return match request.and_then(run_workspace) {
             Ok(val) => mcp_ok(val),
             Err(e) => mcp_err(e),
@@ -541,47 +528,12 @@ fn tool_definitions() -> Value {
     let mut tools = json!([
         {
             "name": "workspace_context",
-            "description": "Start here. The workspace (project) you're working in: notes from the person, repo folder, dev server URL, pinned links, open tabs and the inbox of tasks handed to agents.",
+            "description": "Start here. The workspace (project) you're working in: notes from the person, repo folder, dev server URL, pinned links and the tabs open in it.",
             "inputSchema": { "type": "object", "properties": { "workspace": ws } }
         },
         {
-            "name": "task_claim",
-            "description": "Take the next open task from the workspace inbox (or a specific one by id). Returns the task with its page URL, the person's note and what the browser captured (selection, picked element, page excerpt), or task: null when the inbox is empty.",
-            "inputSchema": { "type": "object", "properties": {
-                "workspace": ws,
-                "id": { "type": "integer" },
-                "agent": { "type": "string", "description": "Your name as the person should see it" }
-            } }
-        },
-        {
-            "name": "task_report",
-            "description": "Finish a task: outcome done (with what you changed) or blocked (with what you need from the person). The report shows in the browser right away.",
-            "inputSchema": { "type": "object", "required": ["id", "outcome", "summary"], "properties": {
-                "id": { "type": "integer" },
-                "outcome": { "type": "string", "enum": ["done", "blocked"] },
-                "summary": { "type": "string", "description": "Short plain text, at most 4000 characters" },
-                "agent": { "type": "string" }
-            } }
-        },
-        {
-            "name": "task_list",
-            "description": "List tasks in a workspace inbox, newest first. status: open, working, done, blocked, archived or all (default: everything but archived).",
-            "inputSchema": { "type": "object", "properties": { "workspace": ws, "status": { "type": "string" } } }
-        },
-        {
-            "name": "task_create",
-            "description": "Add a task to a workspace inbox, e.g. a follow-up you found or work for another agent.",
-            "inputSchema": { "type": "object", "required": ["title"], "properties": {
-                "workspace": ws,
-                "title": { "type": "string" },
-                "note": { "type": "string" },
-                "url": { "type": "string" },
-                "context": { "type": "string" }
-            } }
-        },
-        {
             "name": "list_workspaces",
-            "description": "List the person's workspaces (projects) with repo, dev server and inbox counts.",
+            "description": "List the person's workspaces (projects) with repo folder, dev server and T3 repository.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -596,13 +548,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "update_workspace",
-            "description": "Change a workspace's name, notes for agents, repo folder or dev server, or add/remove a pinned link.",
+            "description": "Change a workspace's name, notes for agents, repo folder, dev server or T3 repository (owner/name), or add/remove a pinned link.",
             "inputSchema": { "type": "object", "properties": {
                 "workspace": ws,
                 "name": { "type": "string" },
                 "notes": { "type": "string" },
                 "repo": { "type": "string" },
                 "dev_url": { "type": "string" },
+                "t3_repo": { "type": "string" },
                 "add_link": { "type": "object", "properties": { "name": { "type": "string" }, "url": { "type": "string" } }, "required": ["url"] },
                 "remove_link": { "type": "string", "description": "URL of the link to remove" }
             } }

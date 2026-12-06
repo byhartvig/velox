@@ -290,11 +290,8 @@ const SECTIONS = [
       { label: 'Page text limit', ctl: () => select('/ai/max_context_chars', [[4000, '4,000 characters'], [12000, '12,000 characters'], [24000, '24,000 characters'], [48000, '48,000 characters']]) },
       { label: 'Time limit', ctl: () => select('/ai/timeout_secs', [[30, '30 seconds'], [90, '90 seconds'], [180, '3 minutes'], [300, '5 minutes']]) },
     ]},
-    { title: 'Integrations', rows: [
-      T('T3 Code', '/integrations/t3', 'The T3 launcher in the dock, pinned T3 threads and Review preview drafts. Agents use the workspace inbox either way'),
-    ]},
   ]},
-  { id: 'spaces', title: 'Workspaces', icon: 'layers', lead: 'One per project: its own tabs, logins, dock apps, notes for agents and an agent inbox. Repo, dev server and links live on the workspace home (⇧⌘E).', groups: [
+  { id: 'spaces', title: 'Workspaces', icon: 'layers', lead: 'One per project: its own tabs, logins, dock apps and notes. Its T3 project, model, repo, dev server and links live on the workspace home (⇧⌘E).', groups: [
     { title: 'Your workspaces', rows: [ { col: true, ctl: () => spacesEditor() } ] },
   ]},
   { id: 'dock', title: 'Dock', icon: 'layout-grid', lead: 'Web apps in the dock on the right.', groups: [

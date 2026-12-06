@@ -65,7 +65,7 @@ fn copy_then_open_t3<T>(
 
 impl BrowserController {
     fn t3_pins(&self) -> Vec<velox_core::storage::T3Pin> {
-        if self.config.current_space == "private" || !self.config.integrations.t3 {
+        if self.config.current_space == "private" {
             return Vec::new();
         }
         self.storage
@@ -84,6 +84,7 @@ impl BrowserController {
                 }
                 self.layout_dock();
                 self.render_inspector();
+                self.update_t3_dock_context_menu();
                 self.show_toast("T3 thread unpinned");
             }
             Ok(false) => {}
@@ -92,6 +93,11 @@ impl BrowserController {
     }
 
     fn prepare_t3(&mut self, id: i64) -> Result<Retained<NSURLRequest>, String> {
+        self.prepare_t3_with_prompt(id, None)
+    }
+
+    /// Like [`prepare_t3`], with an optional prompt T3 puts in the thread's composer.
+    fn prepare_t3_with_prompt(&mut self, id: i64, prompt: Option<&str>) -> Result<Retained<NSURLRequest>, String> {
         if self
             .ipc_screenshot
             .load(std::sync::atomic::Ordering::Acquire)
@@ -99,8 +105,11 @@ impl BrowserController {
             return Err("A window capture is in progress. Try again when it finishes.".into());
         }
         let (pin, link) = resolve_t3_pin(&self.storage, &self.config.current_space, id)?;
-        let request =
-            crate::t3_panel::request(&link.web_url()).ok_or("Could not open the T3 link.")?;
+        let url = match prompt {
+            Some(prompt) => velox_core::workspace::t3_thread_prompt_link(&link.web_url(), prompt)?,
+            None => link.web_url(),
+        };
+        let request = crate::t3_panel::request(&url).ok_or("Could not open the T3 link.")?;
         let store_id = self
             .storage
             .t3_store_identifier(&link, &uuid::Uuid::new_v4().to_string())?;
@@ -269,11 +278,11 @@ impl BrowserController {
             .filter(|captured| source.as_ref() == Some(&captured.source))
             .map(|captured| &captured.capture);
         let active = self.active_inspector_t3().map(|(active, _)| active);
-        let inbox = self.current_workspace().map(|ws| crate::inspector::Pin {
-            id: "agent".into(),
-            name: format!("Agent inbox · {}", ws.name),
+        let new_thread = self.current_workspace().map(|_| crate::inspector::Pin {
+            id: "t3-new".into(),
+            name: "New T3 thread".into(),
         });
-        let pins = inbox
+        let pins = new_thread
             .into_iter()
             .chain(active.into_iter()
             .map(|active| crate::inspector::Pin {
@@ -289,8 +298,8 @@ impl BrowserController {
             &inspector.panel.web_view,
             &crate::inspector::State {
                 pins,
-                // The pinned Review chat when there is one, otherwise the workspace inbox
-                selected_pin_id: active.map(|active| active.id.as_str()).or_else(|| self.current_workspace().map(|_| "agent")),
+                // The pinned Review chat when there is one, otherwise a new T3 thread
+                selected_pin_id: active.map(|active| active.id.as_str()).or_else(|| self.current_workspace().map(|_| "t3-new")),
                 capture,
                 picking: self.inspector.picking.is_some(),
                 security,
@@ -397,7 +406,7 @@ impl BrowserController {
                         source: source.clone(),
                         capture,
                     });
-                    c.inspector.status = "Review the capture, then send it to the agent inbox.";
+                    c.inspector.status = "Review the capture, then send it to T3.";
                 } else {
                     c.inspector.status = "No element was captured.";
                 }
@@ -419,25 +428,20 @@ impl BrowserController {
             return;
         };
         let handoff = pick.capture.handoff();
-        if id == "agent" {
-            let url = pick.source.url.clone();
-            self.inspector_to_inbox(&url, &handoff);
+        // New thread or a pinned thread: T3's own prompt link puts the capture in the composer
+        let destination = match id {
+            "t3-new" => Some(T3Destination::NewThread),
+            id => id.parse().ok().map(T3Destination::Pinned),
+        };
+        if let Some(destination) = destination {
+            let page = self.tabs.iter().find(|t| t.url == pick.source.url).map(|t| t.title.clone()).unwrap_or_default();
+            let hand = velox_core::workspace::Handoff { url: pick.source.url.clone(), title: page, element: handoff, ..Default::default() };
+            self.send_to_t3(hand, destination);
             self.render_inspector();
             return;
         }
-        let opened = if let Ok(id) = id.parse() {
-            let request = match self.prepare_t3(id) {
-                Ok(request) => request,
-                Err(error) => {
-                    self.render_inspector();
-                    self.show_toast(&error);
-                    return;
-                }
-            };
-            copy_then_open_t3(&handoff, copy_review_receipt, || {
-                self.open_t3_request(id, &request)
-            })
-        } else if let Some((active, url)) = self
+        // The chat Review preview is working with: copy, then open it there
+        let opened = if let Some((active, url)) = self
             .active_inspector_t3()
             .filter(|(active, _)| active.id == id)
         {

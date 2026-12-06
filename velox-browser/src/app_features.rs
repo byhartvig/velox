@@ -883,7 +883,6 @@ impl BrowserController {
         }
         self.config.spaces.retain(|s| s.id != id);
         let _ = self.storage.remove_space_t3_pins(&id);
-        let _ = self.storage.remove_workspace_tasks(&id);
         let _ = self.config.save(&velox_core::config_path());
         // Remove that space's cookies & storage from disk
         if let Ok(uuid) = uuid::Uuid::parse_str(&id) {
@@ -977,8 +976,8 @@ impl BrowserController {
             ("Share link…", "cmd:share", "share"),
             ("Ask all my tabs", "cmd:ask-tabs", "messages-square"),
             ("Workspace home", "cmd:workspace", "folder-kanban"),
-            ("Hand this page to an agent", "cmd:agent:", "bot"),
-            ("Workspace notes for agents", "cmd:space-notes", "notebook-pen"),
+            ("New T3 thread from this page", "cmd:t3-new:", "messages-square"),
+            ("Workspace notes", "cmd:space-notes", "notebook-pen"),
         ]
         .into_iter()
         .map(|(t, c, i)| (t.to_string(), c.to_string(), i))
@@ -986,7 +985,6 @@ impl BrowserController {
         for sp in &self.config.spaces {
             if sp.id != self.config.current_space {
                 cmds.push((format!("Switch to {}", sp.name), format!("cmd:space-id:{}", sp.id), "layers"));
-                cmds.push((format!("Hand this page to {}", sp.name), format!("cmd:agent-in:{}", sp.id), "bot"));
             }
         }
         let mut out: Vec<Suggestion> = cmds
@@ -1006,16 +1004,26 @@ impl BrowserController {
         }
         // Keep the person's casing for notes and names (`q` is lowercased for matching)
         let raw_after = |prefix: &str| q.starts_with(prefix).then(|| raw.get(prefix.len()..)).flatten();
+        // `> agent …` (⇧⌘A): a new T3 thread for this page, or a follow-up in a pinned thread
         if let Some(note) = raw_after("agent").filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(str::trim) {
-            let ws = velox_core::workspace::resolve(&self.config, None).map(|w| w.name.clone()).unwrap_or_default();
-            out.retain(|s| !s.target.starts_with("cmd:agent"));
-            out.insert(0, Suggestion {
-                title: if note.is_empty() { "Hand this page to an agent — type a note, or press Return".into() } else { format!("Hand to agent: {note}") },
-                detail: format!("Inbox · {ws}"),
-                target: format!("cmd:agent:{note}"),
+            out.retain(|s| !s.target.starts_with("cmd:t3-"));
+            let mut t3 = vec![Suggestion {
+                title: if note.is_empty() { "New T3 thread from this page — type what to do".into() } else { format!("New T3 thread: {note}") },
+                detail: self.t3_target_label(),
+                target: format!("cmd:t3-new:{note}"),
                 icon: None,
-                lucide: "bot",
-            });
+                lucide: "messages-square",
+            }];
+            for pin in self.t3_pins().into_iter().take(5) {
+                t3.push(Suggestion {
+                    title: if note.is_empty() { format!("Add this page to “{}”", pin.name()) } else { format!("Add to “{}”: {note}", pin.name()) },
+                    detail: "Pinned T3 thread".into(),
+                    target: format!("cmd:t3-add:{}:{note}", pin.id),
+                    icon: None,
+                    lucide: "message-square-plus",
+                });
+            }
+            out.splice(0..0, t3);
         }
         let workspace_name = raw_after("workspace ").or_else(|| raw_after("space "));
         if let Some(name) = workspace_name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -1146,19 +1154,15 @@ impl BrowserController {
                 self.ai_drawer.set_scope_all_tabs(true);
             }
             "space-notes" | "workspace" => self.open_workspace_home(),
-            c if c.starts_with("agent:") => {
-                let note = c.trim_start_matches("agent:").to_string();
-                self.hand_to_agent(&note);
+            c if c.starts_with("t3-new:") => {
+                let note = c.trim_start_matches("t3-new:").to_string();
+                self.hand_page_to_t3(&note, T3Destination::NewThread);
             }
-            c if c.starts_with("agent-in:") => {
-                // Hand the current page to another workspace's inbox (its cookies stay separate)
-                let id = c.trim_start_matches("agent-in:").to_string();
-                let ws = velox_core::workspace::workspaces(&self.config).find(|s| s.id == id).cloned();
-                if let Some(ws) = ws {
-                    let page = self.active_tab_idx().map(|i| (self.tabs[i].url.clone(), self.tabs[i].title.clone()));
-                    if let Some((url, title)) = page.filter(|(url, _)| url.starts_with("http")) {
-                        self.create_handoff(&ws, "", url, title, String::new());
-                    }
+            c if c.starts_with("t3-add:") => {
+                let rest = c.trim_start_matches("t3-add:");
+                let (id, note) = rest.split_once(':').unwrap_or((rest, ""));
+                if let Ok(id) = id.parse::<i64>() {
+                    self.hand_page_to_t3(note, T3Destination::Pinned(id));
                 }
             }
             "ai" => self.set_side_panel(Some(SideKind::Ai)),
@@ -1538,18 +1542,14 @@ impl BrowserController {
             crate::dock::DockItem { tag: 1, title: "Gemini".into(), icon: "sparkles", image: crate::dock::brand_logo("gemini", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 1), ring: crate::dock::usage_used(self.usage_data.get(1)) },
             crate::dock::DockItem { tag: 2, title: "ChatGPT".into(), icon: "sparkles", image: crate::dock::brand_logo("openai", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 2), ring: crate::dock::usage_used(self.usage_data.get(2)) },
         ];
-        if self.config.integrations.t3 {
-            items.push(crate::dock::DockItem {
-                tag: crate::dock::T3_LAUNCHER_TAG,
-                title: "T3 Code".into(),
-                icon: "messages-square",
-                image: None,
-                active: false,
-                ring: None,
-            });
-        } else if self.config.current_space != "private" {
-            items.push(self.workspace_dock_item());
-        }
+        items.push(crate::dock::DockItem {
+            tag: crate::dock::T3_LAUNCHER_TAG,
+            title: "T3 Code".into(),
+            icon: "messages-square",
+            image: None,
+            active: false,
+            ring: None,
+        });
         // Apps for every space plus the current space's own apps
         let cur = self.config.current_space.clone();
         let mut shown = 1usize;
@@ -1594,11 +1594,7 @@ impl BrowserController {
     fn dock_item_clicked(&mut self, tag: isize) {
         let kind = match tag {
             crate::dock::T3_LAUNCHER_TAG => {
-                if self.config.integrations.t3 {
-                    self.toggle_t3_menu();
-                } else {
-                    self.open_workspace_home();
-                }
+                self.toggle_t3_menu();
                 return;
             }
             -1 => {
@@ -1864,6 +1860,9 @@ impl BrowserController {
                 repo: String::new(),
                 dev_url: String::new(),
                 links: Vec::new(),
+                t3_repo: String::new(),
+                t3_provider: String::new(),
+                t3_model: String::new(),
             });
         }
         self.switch_space("private");
@@ -1957,12 +1956,7 @@ impl BrowserController {
         };
         let blocking_changed = new_cfg.privacy.block_trackers != self.config.privacy.block_trackers
             || new_cfg.privacy.ad_allowlist != self.config.privacy.ad_allowlist;
-        let dock_changed = new_cfg.dock_apps != self.config.dock_apps
-            || new_cfg.appearance.show_dock != self.config.appearance.show_dock
-            || new_cfg.integrations != self.config.integrations;
-        if !new_cfg.integrations.t3 && self.config.integrations.t3 {
-            self.close_t3_menu();
-        }
+        let dock_changed = new_cfg.dock_apps != self.config.dock_apps || new_cfg.appearance.show_dock != self.config.appearance.show_dock;
         let style_changed = new_cfg.focus_mods.site_choice != self.config.focus_mods.site_choice;
         self.config = new_cfg;
         if path == "/ai/preferred_cli" {

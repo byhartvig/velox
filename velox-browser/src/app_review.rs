@@ -794,12 +794,6 @@ impl BrowserController {
             self.show_toast("Review preview is unavailable in private browsing");
             return;
         }
-        if !self.config.integrations.t3 {
-            // Review preview drafts into T3 chats. Without T3, the Inspector sends to the agent inbox.
-            self.open_inspector();
-            self.show_toast("Pick an element and send it to the agent inbox. (T3 drafts: Settings → Assistant)");
-            return;
-        }
         if self.current_review_launcher_chats().is_none() {
             self.review.launcher_chats = None;
         }

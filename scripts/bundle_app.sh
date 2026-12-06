@@ -13,7 +13,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/velox-browser "$APP/Contents/MacOS/Velox"
 cp target/release/VeloxReviewMCP "$APP/Contents/MacOS/VeloxReviewMCP"
-# Agents connect to Velox (workspaces, inbox, tabs) through this one
+# T3 agents connect to Velox (workspaces, tabs, pages) through this one
 cp target/release/velox-mcp "$APP/Contents/MacOS/velox-mcp"
 cp velox-browser/assets/blocklist.json "$APP/Contents/Resources/" 2>/dev/null || true
 cat > "$APP/Contents/Info.plist" <<PLIST

@@ -48,10 +48,6 @@ impl Default for T3Launcher {
 
 impl BrowserController {
     fn toggle_t3_menu(&mut self) {
-        if !self.config.integrations.t3 {
-            self.open_workspace_home();
-            return;
-        }
         if self.config.current_space == "private" {
             self.show_toast("T3 Code is unavailable in private browsing");
             return;
@@ -419,7 +415,7 @@ impl BrowserController {
         let Some(button) = &self.dock.launcher_button else {
             return;
         };
-        if self.config.current_space == "private" || !self.config.integrations.t3 {
+        if self.config.current_space == "private" {
             unsafe { button.setMenu(None) };
             return;
         }
@@ -439,6 +435,9 @@ impl BrowserController {
             item.setTag(tag);
             item
         };
+        menu.addItem(&item("New Thread from This Page…", Some(sel!(onHandToAgent:)), 0));
+        menu.addItem(&item("Workspace Home", Some(sel!(onWorkspaceHome:)), 0));
+        menu.addItem(&NSMenuItem::separatorItem(self.mtm));
         menu.addItem(&item("Open T3", Some(sel!(onT3OpenOfficial:)), 0));
         menu.addItem(&item("Configure T3 Server…", Some(sel!(onT3Configure:)), 0));
         let pins = self.t3_pins();
@@ -548,7 +547,8 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
                 if result.is_ok() {
                     c.update_t3_dock_context_menu();
                     c.render_inspector();
-                    c.show_toast("T3 thread pinned to this Space");
+                    c.push_workspace_pages();
+                    c.show_toast("T3 thread pinned to this workspace");
                 } else {
                     c.show_toast("Could not pin the T3 thread");
                 }

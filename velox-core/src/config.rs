@@ -411,7 +411,6 @@ pub struct VeloxConfig {
     pub privacy: PrivacyConfig,
     pub focus_mods: FocusModsConfig,
     pub ai: AiConfig,
-    pub integrations: IntegrationsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -434,21 +433,22 @@ pub struct SpaceConfig {
     /// Pinned project resources: docs, dashboards, staging, the issue tracker…
     #[serde(default)]
     pub links: Vec<WorkspaceLink>,
+    /// The repository T3 Code knows this project by (`owner/name` on GitHub, else its URL).
+    /// Prompt links open their draft in the T3 project for this repository.
+    #[serde(default)]
+    pub t3_repo: String,
+    /// T3 provider for new threads (`claude`, `codex`, `cursor`…); empty uses T3's default
+    #[serde(default)]
+    pub t3_provider: String,
+    /// Model for that provider (e.g. `gpt-5.5`, `opus`); empty uses the provider's default
+    #[serde(default)]
+    pub t3_model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceLink {
     pub name: String,
     pub url: String,
-}
-
-/// Optional third-party integrations. Off unless the user turns them on.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct IntegrationsConfig {
-    /// T3 Code launcher in the dock, pinned T3 threads and "Add to T3 draft" in Review preview.
-    /// Agents use the workspace inbox (velox-mcp) whether or not this is on.
-    pub t3: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -471,6 +471,9 @@ pub fn default_spaces() -> Vec<SpaceConfig> {
         repo: String::new(),
         dev_url: String::new(),
         links: Vec::new(),
+        t3_repo: String::new(),
+        t3_provider: String::new(),
+        t3_model: String::new(),
     }]
 }
 
@@ -486,7 +489,6 @@ impl Default for VeloxConfig {
             privacy: PrivacyConfig::default(),
             focus_mods: FocusModsConfig::default(),
             ai: AiConfig::default(),
-            integrations: IntegrationsConfig::default(),
         }
     }
 }
