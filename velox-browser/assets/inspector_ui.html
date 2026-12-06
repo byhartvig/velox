@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Inspect</title>
+<!--
+  Velox inspector drawer — UI template (design owner: Claude). Behaviour + final
+  assembly (inspector.html) belong to the frontend task. No external resources.
+  State is driven by data attributes only; see design.md "Inspector drawer (2026-12-06)".
+-->
+<style>
+:root {
+  --fg: #111113; --fg2: #63636B; --fg3: #8E8E96;
+  --muted: rgba(0,0,0,.045); --muted2: rgba(0,0,0,.07); --line: rgba(0,0,0,.07);
+  --code: rgba(0,0,0,.045); --field: rgba(0,0,0,.045);
+  --accent: #0066FF; --accent-soft: rgba(0,102,255,.1); --on-accent: #fff;
+  --risk: #C2410C; --risk-soft: rgba(194,65,12,.09);
+  --bg: transparent; --opaque: #FFFFFF;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --r: 8px; --r-lg: 12px; --pad: 16px;
+  --ease: cubic-bezier(.2,.8,.2,1);
+}
+:root[data-dark] {
+  --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+  --muted: rgba(255,255,255,.06); --muted2: rgba(255,255,255,.10); --line: rgba(255,255,255,.09);
+  --code: rgba(255,255,255,.06); --field: rgba(255,255,255,.06);
+  --accent-soft: rgba(0,102,255,.2); --on-accent: #111113;
+  --risk: #FB923C; --risk-soft: rgba(251,146,60,.14); --opaque: #18181B;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-light]) {
+    --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+    --muted: rgba(255,255,255,.06); --muted2: rgba(255,255,255,.10); --line: rgba(255,255,255,.09);
+    --code: rgba(255,255,255,.06); --field: rgba(255,255,255,.06);
+    --accent-soft: rgba(0,102,255,.2); --on-accent: #111113;
+    --risk: #FB923C; --risk-soft: rgba(251,146,60,.14); --opaque: #18181B;
+  }
+}
+/* Liquid Glass off → opaque fallback */
+:root[data-opaque] { --bg: var(--opaque); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body { display: flex; flex-direction: column; overflow: hidden; -webkit-user-select: none; user-select: none; }
+h1, h2, h3, p, ol, ul, dl, dd { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+.mono, code, pre { font-family: var(--mono); font-size: 12px; }
+.sel-text { -webkit-user-select: text; user-select: text; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Controls */
+button { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border-radius: var(--r); color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease), opacity .15s var(--ease); }
+button:hover { background: var(--muted); color: var(--fg); }
+button:disabled, button[aria-disabled="true"] { opacity: .35; cursor: default; background: none; }
+button.ic { width: 28px; height: 28px; }
+button.ic.sm { width: 24px; height: 24px; }
+button.ic.sm svg { width: 14px; height: 14px; }
+button.pill { height: 28px; padding: 0 10px 0 8px; border-radius: 14px; font-size: 12.5px; font-weight: 500; }
+button.primary { height: 32px; padding: 0 14px; border-radius: 16px; background: var(--fg); color: var(--on-accent); font-weight: 600; font-size: 13px; }
+button.primary:hover { background: var(--fg); color: var(--on-accent); opacity: .85; }
+button.primary:disabled { opacity: .25; background: var(--fg); }
+input, select { font: inherit; color: var(--fg); }
+input[type="number"], input[type="search"], select {
+  -webkit-appearance: none; appearance: none; border: 0; outline: 0; background: var(--field); border-radius: var(--r);
+  height: 30px; padding: 0 10px; min-width: 0; transition: background .15s var(--ease); -webkit-user-select: text; user-select: text; }
+input:hover, select:hover { background: var(--muted2); }
+input::placeholder { color: var(--fg3); }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; }
+:focus { outline: none; }
+:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input:focus, select:focus { background: var(--muted2); box-shadow: 0 0 0 2px var(--accent); }
+
+/* Header — mirrors chat panel header */
+header { display: flex; align-items: center; gap: 4px; padding: 14px 12px 8px var(--pad); flex: none; }
+header h1 { font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+#page-host { color: var(--fg3); font-size: 12.5px; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#page-host:empty { display: none; }
+header .sp { flex: 1; }
+#pick { color: var(--fg2); }
+#pick[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+#pick .on, #pick[aria-pressed="true"] .off { display: none; }
+#pick[aria-pressed="true"] .on { display: inline; }
+
+/* Scroll area */
+main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 0 16px; scroll-behavior: smooth; }
+main::-webkit-scrollbar { width: 0; }
+section { padding: 12px var(--pad) 14px; }
+section + section { border-top: 1px solid var(--line); }
+.sec-h { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 8px; }
+.sec-h h2 { font-size: 13px; font-weight: 600; }
+.sec-h .sp { flex: 1; }
+.sec-h .meta { color: var(--fg3); font-size: 12px; }
+.sec-h .meta:empty::before { content: "—"; }
+
+/* State switching: [data-state] on a container shows its matching .st-* child */
+.st { display: none; }
+[data-state="idle"] > .st-idle, [data-state="empty"] > .st-empty, [data-state="pending"] > .st-pending,
+[data-state="ready"] > .st-ready, [data-state="error"] > .st-error, [data-state="none"] > .st-none,
+[data-state="loading"] > .st-loading, [data-state="unavailable"] > .st-unavailable { display: block; animation: fade .18s var(--ease); }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.hint { color: var(--fg3); font-size: 12.5px; }
+.empty { padding: 18px 0 6px; text-align: center; }
+.empty .t { color: var(--fg); font-weight: 500; font-size: 13px; }
+.empty .hint { margin: 2px auto 12px; max-width: 280px; }
+.empty .hint:last-child { margin-bottom: 0; }
+.empty button { background: var(--muted); color: var(--fg); }
+.empty button:hover { background: var(--muted2); }
+.err { color: var(--risk); }
+.dots { display: inline-flex; gap: 4px; vertical-align: middle; margin-right: 6px; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--fg3); animation: pulse 1.2s infinite ease-in-out; }
+.dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes pulse { 0%, 80%, 100% { opacity: .25; transform: scale(.85); } 40% { opacity: 1; transform: none; } }
+
+/* Segmented control (viewport presets, panel tabs) */
+.seg { display: flex; gap: 2px; padding: 2px; background: var(--muted); border-radius: 10px; }
+.seg button { flex: 1; height: 26px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg2); min-width: 0; }
+.seg button:hover { background: none; color: var(--fg); }
+.seg button[aria-checked="true"], .seg button[aria-selected="true"] { background: var(--opaque); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+:root[data-dark] .seg button[aria-checked="true"], :root[data-dark] .seg button[aria-selected="true"] { background: var(--muted2); box-shadow: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-light]) .seg button[aria-checked="true"], :root:not([data-light]) .seg button[aria-selected="true"] { background: var(--muted2); box-shadow: none; } }
+
+/* Viewport */
+#vp-custom { display: none; align-items: center; gap: 6px; margin-top: 8px; }
+#viewport[data-preset="custom"] #vp-custom { display: flex; }
+#vp-custom label { position: relative; flex: 1; min-width: 0; }
+#vp-custom input { width: 100%; padding-left: 26px; font-variant-numeric: tabular-nums; }
+#vp-custom label span { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--fg3); font-size: 12px; pointer-events: none; }
+#vp-custom .x { color: var(--fg3); }
+#vp-apply { height: 30px; padding: 0 12px; background: var(--muted); color: var(--fg); font-weight: 500; font-size: 12.5px; }
+#vp-apply:hover { background: var(--muted2); }
+#vp-error { margin-top: 6px; font-size: 12px; }
+#vp-error:empty { display: none; }
+
+/* Selection */
+.summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+#sel-tag { font-size: 13px; color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#sel-dims { color: var(--fg3); font-size: 12px; margin-left: auto; white-space: nowrap; }
+#sel-selector { display: block; color: var(--fg2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sel-selector:empty { display: none; }
+#sel-path { display: flex; flex-wrap: wrap; gap: 2px; margin: 8px 0 10px; }
+#sel-path:empty { display: none; }
+#sel-path button { height: 22px; padding: 0 6px; border-radius: 6px; font: 11.5px var(--mono); color: var(--fg3); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; line-height: 22px; }
+#sel-path button:hover { color: var(--fg); }
+#sel-path button[aria-current="true"] { color: var(--fg); background: var(--muted); }
+#sel-path li + li::before { content: "›"; color: var(--fg3); opacity: .6; margin: 0 1px; }
+#sel-path li { display: inline-flex; align-items: center; }
+.panel { padding-top: 10px; }
+[hidden] { display: none !important; }
+.panel[hidden] { display: none; }
+
+/* Key / value lists */
+.kv { display: grid; grid-template-columns: minmax(96px, 40%) 1fr; column-gap: 12px; }
+.kv dt, .kv dd { padding: 4px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.kv > :nth-last-child(-n+2) { border-bottom: 0; }
+.kv dt { color: var(--fg2); font: 12px/1.45 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv dd { color: var(--fg); font: 12px/1.45 var(--mono); word-break: break-word; -webkit-user-select: text; user-select: text; }
+.kv dd:empty::before { content: "—"; color: var(--fg3); }
+.kv dd .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; box-shadow: inset 0 0 0 1px var(--line); }
+.kv:empty { display: none; }
+.sub-h { font-size: 12px; font-weight: 500; color: var(--fg3); margin: 12px 0 4px; }
+.sub-h:first-child { margin-top: 0; }
+pre.code { background: var(--code); border-radius: 10px; padding: 10px 12px; margin: 0; overflow-x: auto; white-space: pre; color: var(--fg2); line-height: 1.5; max-height: 180px; -webkit-user-select: text; user-select: text; }
+pre.code:empty { display: none; }
+#react-owners { display: flex; flex-wrap: wrap; gap: 4px; }
+#react-owners li { font: 12px var(--mono); color: var(--fg2); background: var(--muted); border-radius: 6px; padding: 1px 6px; }
+#react-owners:empty { display: none; }
+#react-name { font: 600 13px var(--mono); color: var(--fg); }
+
+/* Box model */
+.bm { font: 11px/1 var(--mono); color: var(--fg3); text-align: center; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+.bm div { position: relative; display: grid; grid-template-columns: 34px 1fr 34px; grid-template-rows: 20px 1fr 20px; align-items: center; border-radius: 8px; }
+.bm .m { background: var(--muted); }
+.bm .b { background: var(--muted); box-shadow: inset 0 0 0 1px var(--line); border-radius: 6px; }
+.bm .p { background: var(--accent-soft); border-radius: 5px; }
+.bm .c { display: flex; align-items: center; justify-content: center; height: 30px; background: var(--opaque); color: var(--fg); border-radius: 4px; grid-column: 2; grid-row: 2; }
+:root[data-dark] .bm .c { background: var(--muted2); }
+.bm .lbl { position: absolute; top: 4px; left: 6px; font-size: 10px; color: var(--fg3); }
+.bm [data-bm]:empty::before { content: "–"; }
+.bm .t { grid-column: 2; grid-row: 1; } .bm .r { grid-column: 3; grid-row: 2; }
+.bm .bo { grid-column: 2; grid-row: 3; } .bm .l { grid-column: 1; grid-row: 2; }
+.bm .in { grid-column: 2; grid-row: 2; }
+
+/* Styles filter */
+#styles-filter { width: 100%; margin-bottom: 6px; }
+#styles-empty { padding: 8px 0; }
+#styles-empty[hidden] { display: none; }
+
+/* Security */
+#sec-list li { display: grid; grid-template-columns: 18px 1fr auto; align-items: start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#sec-list li:last-child { border-bottom: 0; }
+#sec-list .ind { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg3); margin-top: 1px; }
+#sec-list .ind svg { width: 14px; height: 14px; }
+#sec-list .ind .i { display: none; }
+#sec-list li[data-level="ok"] .ind .ok, #sec-list li[data-level="note"] .ind .note,
+#sec-list li[data-level="risk"] .ind .risk, #sec-list li[data-level="unknown"] .ind .unknown { display: block; }
+#sec-list li[data-level="risk"] .ind { color: var(--risk); }
+#sec-list .lab { color: var(--fg); }
+#sec-list .det { display: block; color: var(--fg3); font-size: 12px; word-break: break-word; -webkit-user-select: text; user-select: text; }
+#sec-list .det:empty { display: none; }
+#sec-list .val { color: var(--fg2); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sec-list li[data-level="risk"] .val { color: var(--risk); }
+#sec-list .val:empty::before { content: "—"; color: var(--fg3); }
+
+/* Footer — destination + action */
+footer { flex: none; margin: 0 12px 12px; padding: 10px 10px 10px 12px; background: var(--muted); border-radius: 18px; }
+footer .row { display: flex; align-items: center; gap: 8px; }
+footer label { color: var(--fg3); font-size: 12.5px; white-space: nowrap; }
+.select { position: relative; flex: 1; min-width: 0; }
+.select select { width: 100%; padding-right: 28px; background: transparent; text-overflow: ellipsis; font-weight: 500; }
+.select select:hover, .select select:focus { background: var(--muted); }
+.select svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--fg3); pointer-events: none; }
+#threads > .st { margin-top: 6px; font-size: 12px; }
+#threads[data-state="ready"] > .st-ready { display: none; }
+#threads[data-state="empty"] .select, #threads[data-state="error"] .select { opacity: .5; }
+#send-status { margin-top: 6px; font-size: 12px; color: var(--fg3); }
+#send-status:empty { display: none; }
+#send-status[data-tone="error"] { color: var(--risk); }
+#copy-open svg { width: 15px; height: 15px; }
+#copy-open[aria-busy="true"] { opacity: .6; cursor: progress; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (forced-colors: active) {
+  .seg button[aria-checked="true"], .seg button[aria-selected="true"], #pick[aria-pressed="true"] { outline: 2px solid CanvasText; }
+  button.primary { border: 1px solid ButtonText; }
+}
+</style>
+</head>
+<body data-pick="idle">
+
+<!-- Hidden icon sprite (Lucide, ISC — see assets/LUCIDE_LICENSE) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-crosshair" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M22 12h-4M6 12H2M12 6V2M12 22v-4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-copy-out" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/></symbol>
+</svg>
+
+<header>
+  <h1 id="inspector-title">Inspect</h1>
+  <span id="page-host" class="sel-text" title=""></span>
+  <span class="sp"></span>
+  <button id="pick" class="pill" type="button" aria-pressed="false" data-action="pick" title="Choose an element on the page">
+    <svg aria-hidden="true"><use href="#i-crosshair"/></svg><span class="off">Choose element</span><span class="on">Cancel</span>
+  </button>
+  <button id="close" class="ic" type="button" data-action="close" aria-label="Close inspector" title="Close">
+    <svg aria-hidden="true"><use href="#i-x"/></svg>
+  </button>
+</header>
+
+<main id="inspector-main" aria-labelledby="inspector-title">
+
+  <!-- Viewport: data-preset = fit | phone | tablet | laptop | custom -->
+  <section id="viewport" data-preset="fit" aria-labelledby="vp-h">
+    <div class="sec-h">
+      <h2 id="vp-h">Viewport</h2><span class="sp"></span>
+      <span id="vp-readout" class="meta num" aria-live="polite"></span>
+    </div>
+    <div class="seg" id="vp-presets" role="radiogroup" aria-labelledby="vp-h">
+      <button type="button" role="radio" aria-checked="true"  data-preset="fit"    title="Fit to window">Fit</button>
+      <button type="button" role="radio" aria-checked="false" data-preset="phone"  data-w="390"  data-h="844"  title="390 × 844" tabindex="-1">Phone</button>
+      <button type="button" role="radio" aria-checked="false" data-preset="tablet" data-w="768"  data-h="1024" title="768 × 1024" tabindex="-1">Tablet</button>
+      <button type="button" role="radio" aria-checked="false" data-preset="laptop" data-w="1280" data-h="800"  title="1280 × 800" tabindex="-1">Laptop</button>
+      <button type="button" role="radio" aria-checked="false" data-preset="custom" title="Custom size" tabindex="-1">Custom</button>
+    </div>
+    <form id="vp-custom" novalidate autocomplete="off">
+      <label><span aria-hidden="true">W</span><input id="vp-w" name="w" type="number" inputmode="numeric" min="200" max="3840" step="1" placeholder="Width" aria-label="Width in pixels"></label>
+      <span class="x" aria-hidden="true">×</span>
+      <label><span aria-hidden="true">H</span><input id="vp-h-input" name="h" type="number" inputmode="numeric" min="200" max="3840" step="1" placeholder="Height" aria-label="Height in pixels"></label>
+      <button id="vp-swap" class="ic" type="button" data-action="swap-size" aria-label="Swap width and height" title="Swap width and height"><svg aria-hidden="true"><use href="#i-swap"/></svg></button>
+      <button id="vp-apply" type="submit">Apply</button>
+    </form>
+    <p id="vp-error" class="err" role="alert"></p>
+  </section>
+
+  <!-- Selection: data-state = empty | pending | ready | error -->
+  <section id="selection" data-state="empty" aria-labelledby="sel-h">
+    <div class="sec-h">
+      <h2 id="sel-h">Element</h2><span class="sp"></span>
+      <button id="sel-clear" class="ic sm" type="button" data-action="clear-selection" aria-label="Clear selection" title="Clear selection" hidden><svg aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div class="st st-empty empty">
+      <p class="t">No element selected</p>
+      <p class="hint">Choose an element on the page to review its markup, layout and styles.</p>
+      <button id="pick-empty" class="pill" type="button" data-action="pick" hidden></button>
+    </div>
+
+    <div class="st st-pending empty" aria-live="polite">
+      <p class="t"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Click an element on the page</p>
+      <p class="hint">Hover to preview. Press Esc to cancel.</p>
+    </div>
+
+    <div class="st st-error empty" role="alert">
+      <p class="t">Couldn’t read this element</p>
+      <p class="hint" id="sel-error-msg"></p>
+      <button class="pill" type="button" data-action="pick"><svg aria-hidden="true"><use href="#i-crosshair"/></svg>Try another</button>
+    </div>
+
+    <div class="st st-ready">
+      <div class="summary">
+        <code id="sel-tag" class="sel-text"></code>
+        <span id="sel-dims" class="num"></span>
+      </div>
+      <code id="sel-selector" class="sel-text"></code>
+      <!-- Filled from #tpl-crumb; last item gets aria-current="true" -->
+      <ol id="sel-path" aria-label="Element path"></ol>
+
+      <div class="seg" id="sel-tabs" role="tablist" aria-label="Element details">
+        <button type="button" role="tab" id="tab-dom"    aria-selected="true"  aria-controls="panel-dom"    data-tab="dom">DOM</button>
+        <button type="button" role="tab" id="tab-react"  aria-selected="false" aria-controls="panel-react"  data-tab="react"  tabindex="-1">React</button>
+        <button type="button" role="tab" id="tab-layout" aria-selected="false" aria-controls="panel-layout" data-tab="layout" tabindex="-1">Layout</button>
+        <button type="button" role="tab" id="tab-styles" aria-selected="false" aria-controls="panel-styles" data-tab="styles" tabindex="-1">Styles</button>
+      </div>
+
+      <div class="panel" id="panel-dom" role="tabpanel" aria-labelledby="tab-dom" tabindex="0">
+        <h3 class="sub-h">Attributes</h3>
+        <dl class="kv" id="dom-attrs"></dl>
+        <p class="hint" id="dom-attrs-empty" hidden>No attributes</p>
+        <h3 class="sub-h">Markup</h3>
+        <pre class="code" id="dom-markup"></pre>
+      </div>
+
+      <!-- data-state = none | ready -->
+      <div class="panel" id="panel-react" role="tabpanel" aria-labelledby="tab-react" tabindex="0" data-state="none" hidden>
+        <p class="st st-none hint">No React component found for this element.</p>
+        <div class="st st-ready">
+          <p id="react-name" class="sel-text"></p>
+          <h3 class="sub-h">Rendered by</h3>
+          <ol id="react-owners" aria-label="Owner components"></ol>
+          <dl class="kv" id="react-props" hidden></dl>
+          <dl class="kv" id="react-state" hidden></dl>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-layout" role="tabpanel" aria-labelledby="tab-layout" tabindex="0" hidden>
+        <div class="bm" id="box-model" role="img" aria-label="Box model">
+          <div class="m"><span class="lbl">margin</span>
+            <span class="t" data-bm="margin-top"></span><span class="r" data-bm="margin-right"></span><span class="bo" data-bm="margin-bottom"></span><span class="l" data-bm="margin-left"></span>
+            <div class="b in"><span class="lbl">border</span>
+              <span class="t" data-bm="border-top"></span><span class="r" data-bm="border-right"></span><span class="bo" data-bm="border-bottom"></span><span class="l" data-bm="border-left"></span>
+              <div class="p in"><span class="lbl">padding</span>
+                <span class="t" data-bm="padding-top"></span><span class="r" data-bm="padding-right"></span><span class="bo" data-bm="padding-bottom"></span><span class="l" data-bm="padding-left"></span>
+                <span class="c" data-bm="content"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <dl class="kv" id="layout-kv"></dl>
+      </div>
+
+      <div class="panel" id="panel-styles" role="tabpanel" aria-labelledby="tab-styles" tabindex="0" hidden>
+        <input id="styles-filter" type="search" placeholder="Filter properties" aria-label="Filter computed styles" autocomplete="off" spellcheck="false">
+        <dl class="kv" id="styles-list" aria-label="Computed styles"></dl>
+        <p class="hint" id="styles-empty" hidden>No matching properties</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Security: data-state = idle | pending | ready | unavailable -->
+  <section id="security" data-state="idle" aria-labelledby="sec-h">
+    <div class="sec-h">
+      <h2 id="sec-h">Page security</h2><span class="sp"></span>
+      <span id="sec-summary" class="meta"></span>
+    </div>
+    <p class="st st-idle hint">Signals appear once the page has loaded.</p>
+    <p class="st st-pending hint" aria-live="polite"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Reading page signals</p>
+    <p class="st st-unavailable hint">Not available for this page.</p>
+    <div class="st st-ready">
+      <!-- Filled from #tpl-sec -->
+      <ul id="sec-list" aria-label="Security signals"></ul>
+      <p class="hint" style="margin-top:6px">Read from the loaded page only. Nothing is sent or tested.</p>
+    </div>
+  </section>
+</main>
+
+<footer id="send">
+  <!-- Threads: data-state = loading | empty | ready | error -->
+  <div id="threads" data-state="loading">
+    <div class="row">
+      <label for="thread-select">Send to</label>
+      <div class="select">
+        <select id="thread-select" aria-describedby="threads-hint">
+          <option value="" selected disabled>Choose a T3 chat</option>
+        </select>
+        <svg aria-hidden="true"><use href="#i-chevron"/></svg>
+      </div>
+      <button id="copy-open" class="primary" type="button" data-action="copy-open" disabled>
+        <svg aria-hidden="true"><use href="#i-copy-out"/></svg>Copy and open
+      </button>
+    </div>
+    <p class="st st-loading hint" id="threads-hint" aria-live="polite">Loading T3 chats</p>
+    <p class="st st-empty hint">No T3 chat available yet. Open a chat from the T3 Dock menu to send findings to it.</p>
+    <p class="st st-error hint err">Couldn’t load T3 chats. Open a chat from the T3 Dock menu. <button type="button" class="pill" data-action="reload-threads" style="height:22px;padding:0 6px">Retry</button></p>
+    <p class="st st-ready"></p>
+  </div>
+  <p id="send-status" role="status" aria-live="polite"></p>
+</footer>
+
+<p id="announce" class="sr" aria-live="polite"></p>
+
+<!-- Templates (clone, fill textContent only — never innerHTML with page data) -->
+<template id="tpl-crumb"><li><button type="button" data-index=""></button></li></template>
+<template id="tpl-kv"><dt></dt><dd></dd></template>
+<template id="tpl-owner"><li></li></template>
+<template id="tpl-thread"><option value=""></option></template>
+<template id="tpl-sec">
+  <li data-level="unknown" data-signal="">
+    <span class="ind" aria-hidden="true">
+      <svg class="i ok"><use href="#i-check"/></svg><svg class="i note"><use href="#i-info"/></svg>
+      <svg class="i risk"><use href="#i-alert"/></svg><svg class="i unknown"><use href="#i-minus"/></svg>
+    </span>
+    <span><span class="lab"></span><span class="det"></span></span>
+    <span class="val"></span>
+  </li>
+</template>
+
+<!-- INSPECTOR_SCRIPT -->
+</body>
+</html>

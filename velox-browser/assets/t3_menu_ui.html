@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=340, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>T3 Code</title>
+<style>
+:root{
+  --bg:rgba(246,246,248,.78);--fg:#111113;--muted:#6b6b73;--faint:#9a9aa2;
+  --line:rgba(0,0,0,.08);--hover:rgba(0,0,0,.05);--active:rgba(0,0,0,.09);
+  --field:rgba(255,255,255,.7);--accent:#0a84ff;--ok:#28a745;--warn:#c98a00;--err:#d93025;
+  --r:10px;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:rgba(30,30,32,.74);--fg:#f2f2f4;--muted:#a0a0a8;--faint:#6e6e76;
+  --line:rgba(255,255,255,.09);--hover:rgba(255,255,255,.06);--active:rgba(255,255,255,.11);
+  --field:rgba(255,255,255,.06);--accent:#3b9bff;--ok:#3fbf62;--warn:#e0a82e;--err:#ff6b5e;
+}}
+*{box-sizing:border-box;margin:0}
+html,body{width:340px;height:382px;overflow:hidden;background:transparent}
+body{font:13px/1.35 -apple-system,BlinkMacSystemFont,"Inter","SF Pro Text",system-ui,sans-serif;color:var(--fg);-webkit-font-smoothing:antialiased}
+.pop{display:flex;flex-direction:column;height:100%;background:var(--bg);
+  -webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);
+  border:.5px solid var(--line);border-radius:12px;overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:12px 12px 10px;border-bottom:.5px solid var(--line)}
+h1{font-size:13px;font-weight:600;letter-spacing:-.01em}
+#environment{flex:1;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button{font:inherit;color:inherit;background:none;border:0;cursor:default;border-radius:6px}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.icon{width:24px;height:24px;display:grid;place-items:center;color:var(--muted)}
+.icon:hover{background:var(--hover);color:var(--fg)}
+.btn{height:24px;padding:0 9px;font-size:12px;font-weight:500;border:.5px solid var(--line);background:var(--field)}
+.btn:hover{background:var(--hover)}.btn:active{background:var(--active)}
+.btn.primary{background:var(--fg);color:var(--bg);border-color:transparent}
+.btn.primary:hover{opacity:.88}
+main{flex:1;min-height:0;overflow-y:auto;padding:4px 6px;overscroll-behavior:contain}
+#rows{list-style:none;padding:0}
+#rows li>a,#rows li>button{display:grid;grid-template-columns:1fr auto;gap:1px 8px;width:100%;text-align:left;padding:7px 8px;border-radius:7px;color:inherit;text-decoration:none}
+#rows li>a:hover,#rows li>button:hover{background:var(--hover)}
+#rows li>a[aria-current],#rows li>button[aria-current]{background:var(--active)}
+.title{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.project{grid-column:1;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.state{grid-row:1/3;grid-column:2;align-self:center;font-size:11px;color:var(--faint);display:flex;align-items:center;gap:5px}
+.state::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.state[data-state=running]{color:var(--accent)}.state[data-state=ready],.state[data-state=done]{color:var(--ok)}
+.state[data-state=waiting]{color:var(--warn)}.state[data-state=error]{color:var(--err)}
+.empty{padding:28px 16px;text-align:center;color:var(--muted);font-size:12px}
+#rows:empty::after{content:"No chats yet";display:block;padding:28px 16px;text-align:center;color:var(--muted);font-size:12px}
+#connect-form{display:none;padding:14px 12px;gap:8px;flex-direction:column}
+#connect-form[data-visible],.pop[data-state=disconnected] #connect-form{display:flex}
+.pop[data-state=disconnected] #rows{display:none}
+#connect-form p{font-size:12px;color:var(--muted)}
+label{font-size:11px;color:var(--muted)}
+#origin{width:100%;height:28px;padding:0 9px;font:inherit;font-size:12px;color:var(--fg);background:var(--field);border:.5px solid var(--line);border-radius:7px}
+#origin::placeholder{color:var(--faint)}
+.row{display:flex;justify-content:flex-end;gap:6px}
+footer{display:flex;align-items:center;gap:6px;padding:8px 12px;border-top:.5px solid var(--line);min-height:36px}
+#status{flex:1;min-width:0;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+footer .btn{flex:none;white-space:nowrap}
+#status[data-kind=error]{color:var(--err)}#status[data-kind=warn]{color:var(--warn)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:no-preference){#rows li>a,#rows li>button,.btn,.icon{transition:background .12s}}
+@media (prefers-contrast:more){:root{--line:rgba(127,127,127,.5);--muted:var(--fg)}}
+</style>
+</head>
+<body>
+<div class="pop" id="t3-menu" role="dialog" aria-labelledby="t3-title" data-state="connected">
+  <header>
+    <h1 id="t3-title">T3 Code</h1>
+    <span id="environment" title="">Not connected</span>
+    <button type="button" class="icon" id="refresh" aria-label="Refresh chats" title="Refresh">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+    </button>
+    <button type="button" class="btn primary" id="new-chat">New chat</button>
+  </header>
+  <main aria-label="Chats">
+    <ul id="rows" role="list" aria-live="polite"></ul>
+    <form id="connect-form" autocomplete="off">
+      <p>Connect to your T3 Code environment to see your chats.</p>
+      <label for="origin">Environment URL (optional, saved once)</label>
+      <input id="origin" name="origin" type="url" inputmode="url" spellcheck="false" placeholder="http://localhost:3773">
+      <div class="row"><button type="submit" class="btn primary">Connect</button></div>
+    </form>
+  </main>
+  <footer>
+    <span id="status" role="status" aria-live="polite"></span>
+    <button type="button" class="btn" id="review-preview" hidden>Review preview</button>
+    <button type="button" class="btn" id="open-t3">Open T3 Code</button>
+  </footer>
+</div>
+<!-- T3_MENU_SCRIPT -->
+</body>
+</html>

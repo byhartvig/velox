@@ -1,0 +1,1362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Review preview</title>
+<!--
+  Velox review preview drawer — UI template (design owner: Claude). Markup + CSS only.
+  Behaviour and final assembly belong to the frontend task, at the single script marker
+  before </body>. No external resources. See design.md "Review preview drawer (2026-12-06)".
+
+  State contract (all driven by attributes; fill text with textContent only):
+    #review[data-state]   idle | loading | ready | error | revoked
+    #review[data-shared]  "true" while the current review is shared with a pinned T3 chat
+    [data-show="a b"]     element is visible only when #review's data-state is one of a/b
+    #viewport[data-preset] desktop | tablet | phone (mirrors the checked native radio)
+    #share[data-state]    loading | empty | ready | error  (pinned T3 chats)
+    #status[data-tone]    idle | busy | ok | changed | error | revoked
+-->
+<style>
+:root {
+  --fg: #111113; --fg2: #63636B; --fg3: #8E8E96;
+  --muted: rgba(0,0,0,.045); --muted2: rgba(0,0,0,.07); --line: rgba(0,0,0,.07);
+  --code: rgba(0,0,0,.045); --field: rgba(0,0,0,.045);
+  --accent: #0066FF; --accent-soft: rgba(0,102,255,.1); --on-accent: #fff;
+  --risk: #C2410C; --risk-soft: rgba(194,65,12,.09);
+  --bg: transparent; --opaque: #FFFFFF;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --r: 8px; --pad: 16px;
+  --ease: cubic-bezier(.2,.8,.2,1);
+}
+:root[data-dark] {
+  --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+  --muted: rgba(255,255,255,.06); --muted2: rgba(255,255,255,.10); --line: rgba(255,255,255,.09);
+  --code: rgba(255,255,255,.06); --field: rgba(255,255,255,.06);
+  --accent-soft: rgba(0,102,255,.2); --on-accent: #111113;
+  --risk: #FB923C; --risk-soft: rgba(251,146,60,.14); --opaque: #18181B;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-light]) {
+    --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+    --muted: rgba(255,255,255,.06); --muted2: rgba(255,255,255,.10); --line: rgba(255,255,255,.09);
+    --code: rgba(255,255,255,.06); --field: rgba(255,255,255,.06);
+    --accent-soft: rgba(0,102,255,.2); --on-accent: #111113;
+    --risk: #FB923C; --risk-soft: rgba(251,146,60,.14); --opaque: #18181B;
+  }
+}
+:root[data-opaque] { --bg: var(--opaque); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body { overflow: hidden; -webkit-user-select: none; user-select: none; }
+h1, h2, h3, p, ol, ul, dl, dd, figure, fieldset { margin: 0; padding: 0; }
+fieldset { border: 0; min-width: 0; }
+ol, ul { list-style: none; }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.num { font-variant-numeric: tabular-nums; }
+.mono, code { font-family: var(--mono); font-size: 12px; }
+.sel-text { -webkit-user-select: text; user-select: text; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Controls (identical to inspector_ui.html) */
+button { all: unset; box-sizing: border-box; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border-radius: var(--r); color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease), opacity .15s var(--ease); }
+button:hover { background: var(--muted); color: var(--fg); }
+button:disabled { opacity: .35; cursor: default; background: none; }
+button.ic { width: 28px; height: 28px; }
+button.pill { height: 28px; padding: 0 10px 0 8px; border-radius: 14px; font-size: 12.5px; font-weight: 500; }
+button.soft { height: 30px; padding: 0 12px; background: var(--muted); color: var(--fg); font-weight: 500; font-size: 12.5px; }
+button.soft:hover { background: var(--muted2); }
+button.primary { height: 32px; padding: 0 14px; border-radius: 16px; background: var(--fg); color: var(--on-accent); font-weight: 600; font-size: 13px; }
+button.primary:hover { background: var(--fg); color: var(--on-accent); opacity: .85; }
+button.primary:disabled { opacity: .25; background: var(--fg); }
+button.wide { width: 100%; height: 36px; border-radius: 18px; }
+button[aria-busy="true"] { opacity: .6; cursor: progress; }
+select { font: inherit; color: var(--fg); -webkit-appearance: none; appearance: none; border: 0; outline: 0; background: var(--field);
+  border-radius: var(--r); height: 30px; padding: 0 10px; min-width: 0; transition: background .15s var(--ease); }
+select:hover { background: var(--muted2); }
+:focus { outline: none; }
+:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+select:focus { background: var(--muted2); box-shadow: 0 0 0 2px var(--accent); }
+
+/* Shell: header · scroll area · footer card. No top bar. */
+#review { display: flex; flex-direction: column; height: 100%; }
+header { display: flex; align-items: center; gap: 6px; padding: 14px 12px 8px var(--pad); flex: none; min-width: 0; }
+header h1 { font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; white-space: nowrap; }
+#origin { color: var(--fg3); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#origin:empty { display: none; }
+header .sp { flex: 1; }
+
+/* Status: text first, a small neutral dot second. Accent only for "busy". */
+#status { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 11px;
+  background: var(--muted); color: var(--fg2); font-size: 12px; font-weight: 500; white-space: nowrap; }
+#status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--fg3); }
+#status:empty { display: none; }
+#status[data-tone="busy"]::before { background: var(--accent); animation: pulse 1.2s infinite ease-in-out; }
+#status[data-tone="ok"]::before { background: var(--fg); }
+#status[data-tone="changed"] { color: var(--fg); }
+#status[data-tone="changed"]::before { background: var(--accent); }
+#status[data-tone="error"] { color: var(--risk); background: var(--risk-soft); }
+#status[data-tone="error"]::before { background: var(--risk); }
+#status[data-tone="revoked"]::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--fg3); }
+
+/* State visibility: [data-show] lists the #review states in which an element appears */
+#review[data-state="idle"]    [data-show]:not([data-show~="idle"]),
+#review[data-state="loading"] [data-show]:not([data-show~="loading"]),
+#review[data-state="ready"]   [data-show]:not([data-show~="ready"]),
+#review[data-state="error"]   [data-show]:not([data-show~="error"]),
+#review[data-state="revoked"] [data-show]:not([data-show~="revoked"]) { display: none !important; }
+[data-show] { animation: fade .18s var(--ease); }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pulse { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
+
+main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 0 16px; }
+main::-webkit-scrollbar { width: 0; }
+section { padding: 12px var(--pad) 14px; }
+section + section { border-top: 1px solid var(--line); }
+.sec-h { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-bottom: 8px; }
+.sec-h h2 { font-size: 13px; font-weight: 600; }
+.sec-h .sp { flex: 1; }
+.sec-h .meta { color: var(--fg3); font-size: 12px; white-space: nowrap; }
+.sec-h .meta:empty::before { content: "—"; }
+.hint { color: var(--fg3); font-size: 12.5px; }
+.err { color: var(--risk); }
+
+/* Viewport: native radios styled as the inspector segmented control (arrow keys for free) */
+.seg { display: flex; gap: 2px; padding: 2px; background: var(--muted); border-radius: 10px; }
+.seg label { flex: 1; position: relative; min-width: 0; }
+.seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.seg span { display: flex; align-items: center; justify-content: center; gap: 6px; height: 26px; border-radius: 8px;
+  font-size: 12.5px; font-weight: 500; color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease); }
+.seg span small { color: var(--fg3); font-size: 11px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.seg label:hover span { color: var(--fg); }
+.seg input:checked + span { background: var(--opaque); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+:root[data-dark] .seg input:checked + span { background: var(--muted2); box-shadow: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-light]) .seg input:checked + span { background: var(--muted2); box-shadow: none; } }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+#viewport:disabled .seg { opacity: .5; }
+#viewport:disabled input { cursor: default; }
+legend { width: 100%; padding: 0; }
+
+/* Idle: what will be shared */
+.share-list li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.share-list li:last-child { border-bottom: 0; }
+.share-list svg { width: 14px; height: 14px; color: var(--fg3); margin: 2px 0 0 2px; }
+.share-list .lab { color: var(--fg); }
+.share-list .det { display: block; color: var(--fg3); font-size: 12px; }
+.share-list .val { color: var(--fg2); font: 12px var(--mono); text-align: right; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-list .val:empty::before { content: "—"; color: var(--fg3); }
+.cta { padding: 4px var(--pad) 0; }
+.cta .hint { text-align: center; margin-top: 8px; }
+
+/* Loading */
+.loading { display: flex; align-items: center; gap: 10px; padding: 18px var(--pad); color: var(--fg2); }
+.dots { display: inline-flex; gap: 4px; }
+.dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--fg3); animation: pulse 1.2s infinite ease-in-out; }
+.dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+
+/* Ready: comparison table baseline → latest */
+#review-result { -webkit-user-select: text; user-select: text; }
+.cmp { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+.cmp th { color: var(--fg3); font-weight: 500; font-size: 12px; text-align: right; padding: 0 0 6px; }
+.cmp th:first-child { text-align: left; width: 44%; }
+.cmp td { padding: 6px 0; border-top: 1px solid var(--line); text-align: right; font: 12px/1.45 var(--mono); font-variant-numeric: tabular-nums; color: var(--fg2); vertical-align: top; }
+.cmp td:first-child { text-align: left; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; color: var(--fg); }
+.cmp td:empty::before { content: "—"; color: var(--fg3); }
+.cmp .det { display: block; color: var(--fg3); font-size: 12px; }
+.cmp .det:empty { display: none; }
+.cmp tr[data-level="changed"] td.delta { color: var(--fg); font-weight: 600; }
+.cmp tr[data-level="issue"] td.latest, .cmp tr[data-level="issue"] td.delta { color: var(--risk); }
+.cmp tr[data-level="unknown"] td { color: var(--fg3); }
+.cmp td.delta { width: 22%; }
+#result-empty { padding: 8px 0 0; }
+#result-note:empty { display: none; }
+#result-note { margin-top: 8px; }
+.meta-row { display: flex; gap: 12px; color: var(--fg3); font-size: 12px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.meta-row span:empty { display: none; }
+.actions { display: flex; gap: 8px; margin-top: 10px; }
+
+/* Development checks: collapsed native disclosure inside #review-result. Neutral observations only — no tones, no pass/fail. */
+#dev-checks { margin-top: 10px; border-top: 1px solid var(--line); }
+#dev-checks summary { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 0; cursor: pointer; list-style: none;
+  color: var(--fg2); font-size: 12.5px; font-weight: 500; border-radius: 6px; -webkit-user-select: none; user-select: none; }
+#dev-checks summary::-webkit-details-marker { display: none; }
+#dev-checks summary:hover { color: var(--fg); }
+#dev-checks summary svg { width: 14px; height: 14px; color: var(--fg3); transform: rotate(-90deg); transition: transform .15s var(--ease); }
+#dev-checks[open] summary svg { transform: none; }
+#dev-checks summary .sp { flex: 1; }
+#dev-checks-summary { color: var(--fg3); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#dev-checks-summary:empty { display: none; }
+.dev-rows { margin: 0 0 2px; }
+.dev-rows > div { display: grid; grid-template-columns: minmax(96px, 40%) minmax(0, 1fr); gap: 2px 12px; padding: 5px 0; border-top: 1px solid var(--line); }
+.dev-rows dt { color: var(--fg); font-size: 12.5px; }
+.dev-rows dd { margin: 0; color: var(--fg2); font: 12px/1.45 var(--mono); text-align: right; overflow-wrap: anywhere; min-width: 0; }
+.dev-rows dd:empty::before { content: "—"; color: var(--fg3); }
+.dev-rows .dev-sub { display: block; padding: 10px 0 2px; border-top: 0; color: var(--fg3); font-size: 12px; font-weight: 500; }
+#dev-checks-note { margin: 6px 0 2px; font-size: 12px; }
+/* Narrow drawer (document width ≤ 360px, floor ~320px): stack label over value, value left-aligned. */
+@media (max-width: 360px) {
+  .dev-rows > div { grid-template-columns: minmax(0, 1fr); }
+  .dev-rows dd { text-align: left; }
+}
+
+/* Evidence screenshot: only when Rust reports a bounded PNG. Hidden otherwise; no placeholder. */
+#review-shot { margin-top: 12px; }
+#review-shot .frame { background: var(--code); border-radius: 10px; padding: 6px; display: flex; justify-content: center; }
+#review-shot img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; border-radius: 6px; box-shadow: 0 0 0 1px var(--line); }
+#review-shot figcaption { color: var(--fg3); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+/* Agent assessment (review_report): ready only, hidden until data. Plain text; \n\n = paragraph break. */
+#agent-assessment { -webkit-user-select: text; user-select: text; }
+#agent-outcome { font-size: 12px; font-weight: 500; color: var(--fg2); white-space: nowrap; }
+#agent-outcome[data-outcome="needs_work"] { color: var(--risk); }
+#agent-outcome:empty, #agent-assessment-time:empty { display: none; }
+#agent-summary { color: var(--fg); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+#agent-assessment-time { color: var(--fg3); font-size: 12px; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+/* Error / revoked */
+.notice { padding: 20px var(--pad) 8px; text-align: center; }
+.notice .ico { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--muted); color: var(--fg2); margin-bottom: 8px; }
+.notice.bad .ico { background: var(--risk-soft); color: var(--risk); }
+.notice .t { font-weight: 500; }
+.notice .hint { margin: 2px auto 14px; max-width: 300px; }
+#review-error-msg { -webkit-user-select: text; user-select: text; word-break: break-word; }
+
+/* Footer — share destination + action (inspector footer card) */
+footer { flex: none; margin: 0 12px 12px; padding: 10px 10px 10px 12px; background: var(--muted); border-radius: 18px; }
+footer .row { display: flex; align-items: center; gap: 8px; }
+footer label { color: var(--fg3); font-size: 12.5px; white-space: nowrap; }
+.select { position: relative; flex: 1; min-width: 0; }
+.select select { width: 100%; padding-right: 28px; background: transparent; text-overflow: ellipsis; font-weight: 500; }
+.select select:hover, .select select:focus { background: var(--muted); }
+.select svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--fg3); pointer-events: none; }
+#share .st { display: none; margin-top: 6px; font-size: 12px; }
+#share[data-state="loading"] .st-loading, #share[data-state="empty"] .st-empty, #share[data-state="error"] .st-error { display: block; }
+#share[data-state="empty"] .select, #share[data-state="error"] .select, #share[data-state="loading"] .select { opacity: .5; }
+#review-share, #review-revoke { flex: none; white-space: nowrap; }
+#review-share svg, #review-revoke svg { width: 15px; height: 15px; }
+#review[data-shared="true"] #review-share, #review:not([data-shared="true"]) #review-revoke,
+#review:not([data-shared="true"]) .shared-line { display: none; }
+#review[data-shared="true"] .select, #review[data-shared="true"] footer label { display: none; }
+.shared-line { flex: 1; min-width: 0; color: var(--fg2); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#shared-to { color: var(--fg); font-weight: 500; }
+#review-revoke { height: 30px; padding: 0 12px; color: var(--risk); font-weight: 500; font-size: 12.5px; }
+#review-revoke:hover { background: var(--risk-soft); color: var(--risk); }
+#share-status { margin-top: 6px; font-size: 12px; color: var(--fg3); }
+#share-status:empty { display: none; }
+#share-status[data-tone="error"] { color: var(--risk); }
+@media (max-width: 360px) {
+  footer .row { flex-wrap: wrap; }
+  footer .select { min-width: 120px; }
+  #review-share { margin-left: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+@media (forced-colors: active) {
+  .seg input:checked + span { outline: 2px solid CanvasText; }
+  button.primary, #status { border: 1px solid ButtonText; }
+}
+</style>
+</head>
+<body>
+
+<!-- Hidden icon sprite (Lucide, ISC — see assets/LUCIDE_LICENSE) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-list-checks" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M14.54 21.69a.5.5 0 0 0 .94-.03l6.5-19a.5.5 0 0 0-.64-.64l-19 6.5a.5.5 0 0 0-.03.94l7.93 3.18a2 2 0 0 1 1.11 1.11z"/><path d="m21.85 2.15-10.94 10.94"/></symbol>
+  <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></symbol>
+</svg>
+
+<!-- data-state: idle | loading | ready | error | revoked · data-shared: "true" when shared -->
+<div id="review" data-state="idle" aria-labelledby="review-title" aria-busy="false">
+
+  <header>
+    <h1 id="review-title">Review preview</h1>
+    <span id="origin" class="sel-text" title=""></span>
+    <span class="sp"></span>
+    <span id="status" role="status" aria-live="polite" data-tone="idle">Not started</span>
+    <button id="review-close" class="ic" type="button" data-action="close" aria-label="Close review preview" title="Close (Esc)">
+      <svg aria-hidden="true"><use href="#i-x"/></svg>
+    </button>
+  </header>
+
+  <main id="review-main" aria-labelledby="review-title">
+
+    <!-- Viewport: native radios; #viewport[data-preset] mirrors the checked one. Disable the fieldset while loading. -->
+    <section data-show="idle ready error">
+      <fieldset id="viewport" data-preset="desktop">
+        <legend class="sec-h"><h2>Viewport</h2><span class="sp"></span><span id="viewport-readout" class="meta num"></span></legend>
+        <div class="seg">
+          <label><input type="radio" name="viewport" value="desktop" data-preset="desktop" data-width="1280" data-height="800" checked><span>Desktop <small>1280</small></span></label>
+          <label><input type="radio" name="viewport" value="tablet"  data-preset="tablet"  data-width="768"  data-height="1024"><span>Tablet <small>768</small></span></label>
+          <label><input type="radio" name="viewport" value="phone"   data-preset="phone"   data-width="390"  data-height="844"><span>Phone <small>390</small></span></label>
+        </div>
+      </fieldset>
+    </section>
+
+    <!-- IDLE: exactly what a review contains, then the explicit start -->
+    <section data-show="idle" aria-labelledby="idle-h">
+      <div class="sec-h"><h2 id="idle-h">What a review contains</h2></div>
+      <ul class="share-list" id="share-scope">
+        <li><svg aria-hidden="true"><use href="#i-link"/></svg>
+          <span><span class="lab">Preview address</span><span class="det">Local origin and path of this tab</span></span>
+          <span class="val sel-text" id="scope-url"></span></li>
+        <li><svg aria-hidden="true"><use href="#i-monitor"/></svg>
+          <span><span class="lab">Viewport</span><span class="det">The size you choose above</span></span>
+          <span class="val num" id="scope-viewport"></span></li>
+        <li><svg aria-hidden="true"><use href="#i-list-checks"/></svg>
+          <span><span class="lab">Passive page checks</span><span class="det">Layout width, horizontal overflow, images without alt text</span></span>
+          <span class="val"></span></li>
+        <li id="scope-shot" hidden><svg aria-hidden="true"><use href="#i-image"/></svg>
+          <span><span class="lab">Screenshot</span><span class="det">One still image of the visible area</span></span>
+          <span class="val"></span></li>
+      </ul>
+      <p class="hint" style="margin-top:8px">Checks reload this approved URL in a fresh isolated preview. The T3 agent can recheck the selected route and screenshots; the draft is yours to send.</p>
+    </section>
+    <div class="cta" data-show="idle">
+      <button id="preview-start" class="primary wide" type="button" data-action="start">Start review</button>
+      <p class="hint" id="start-hint"></p>
+    </div>
+
+    <!-- LOADING -->
+    <div class="loading" data-show="loading">
+      <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span id="loading-text">Checking the page</span>
+    </div>
+
+    <!-- READY: baseline vs latest -->
+    <section id="review-result" data-show="ready" aria-labelledby="result-h">
+      <div class="sec-h">
+        <h2 id="result-h">Checks</h2><span class="sp"></span>
+        <span id="result-summary" class="meta num"></span>
+      </div>
+      <div class="meta-row"><span id="baseline-time"></span><span id="latest-time"></span></div>
+      <table class="cmp" aria-labelledby="result-h">
+        <thead><tr><th scope="col">Check</th><th scope="col">Baseline</th><th scope="col">Latest</th><th scope="col">Change</th></tr></thead>
+        <!-- Rows from #tpl-check. data-level: same | changed | issue | unknown -->
+        <tbody id="result-rows"></tbody>
+      </table>
+      <p class="hint" id="result-empty" hidden>No checks were reported for this page.</p>
+      <p class="hint" id="result-note"></p>
+
+      <!-- DEVELOPMENT CHECKS (ready only, inside #review-result). Collapsed by default (no [open]).
+           Unhide #dev-checks only after the computed result has rendered; fill dd/summary via textContent only.
+           Empty dd renders "—". Neutral wording, e.g. React: "React DOM observed" | "Not detected in sampled DOM" | "Unavailable". -->
+      <details id="dev-checks" hidden>
+        <summary id="dev-checks-toggle"><svg aria-hidden="true"><use href="#i-chevron"/></svg>Development checks<span class="sp"></span><span id="dev-checks-summary"></span></summary>
+        <dl class="dev-rows" aria-label="Development checks">
+          <div id="dev-react-row"><dt>React runtime</dt><dd id="dev-react"></dd></div>
+          <div class="dev-sub" role="presentation">Response policies</div>
+          <div id="dev-transport-row"><dt>Transport</dt><dd id="dev-transport"></dd></div>
+          <div id="dev-csp-row"><dt>Content policy</dt><dd id="dev-csp"></dd></div>
+          <div id="dev-framing-row"><dt>Framing</dt><dd id="dev-framing"></dd></div>
+          <div id="dev-nosniff-row"><dt>MIME sniffing</dt><dd id="dev-nosniff"></dd></div>
+        </dl>
+        <p class="hint" id="dev-checks-note">These observations come from the local preview. Production may differ.</p>
+      </details>
+
+      <!-- Only when Rust reports a bounded PNG: set img src, unhide #review-shot and #scope-shot -->
+      <figure id="review-shot" hidden>
+        <div class="frame"><img id="review-shot-img" alt="" decoding="async"></div>
+        <figcaption id="review-shot-caption"></figcaption>
+      </figure>
+
+      <div class="actions">
+        <button id="preview-capture" class="soft" type="button" data-action="capture">
+          <svg aria-hidden="true"><use href="#i-refresh"/></svg>Check again
+        </button>
+      </div>
+    </section>
+
+    <!-- AGENT ASSESSMENT (ready only). Unhide when review_report data exists; set textContent only.
+         #agent-outcome text: "Ready for review" | "Needs work"; data-outcome: ready | needs_work -->
+    <section id="agent-assessment" data-show="ready" aria-labelledby="agent-h" hidden>
+      <div class="sec-h">
+        <h2 id="agent-h">Agent assessment</h2><span class="sp"></span>
+        <span id="agent-outcome" role="status"></span>
+      </div>
+      <p id="agent-summary"></p>
+      <p id="agent-assessment-time"></p>
+    </section>
+
+    <!-- ERROR -->
+    <div class="notice bad" data-show="error" role="alert">
+      <span class="ico" aria-hidden="true"><svg><use href="#i-alert"/></svg></span>
+      <p class="t">The review couldn’t finish</p>
+      <p class="hint" id="review-error-msg"></p>
+      <button class="soft" type="button" data-action="start">Try again</button>
+    </div>
+
+    <!-- REVOKED -->
+    <div class="notice" data-show="revoked">
+      <span class="ico" aria-hidden="true"><svg><use href="#i-ban"/></svg></span>
+      <p class="t">Sharing revoked</p>
+      <p class="hint" id="revoked-msg">This review is no longer shared. Start a new review to share again.</p>
+      <button class="soft" type="button" data-action="start">New review</button>
+    </div>
+  </main>
+
+  <!-- Share footer (ready only). #share[data-state]: loading | empty | ready | error -->
+  <footer id="share" data-state="loading" data-show="ready">
+    <div class="row">
+      <label for="review-pins">Share with</label>
+      <div class="select">
+        <select id="review-pins" aria-describedby="pins-hint">
+          <option value="" selected disabled>Choose a T3 chat</option>
+        </select>
+        <svg aria-hidden="true"><use href="#i-chevron"/></svg>
+      </div>
+      <span class="shared-line">Shared with <span id="shared-to"></span></span>
+      <button id="review-share" class="primary" type="button" data-action="share" disabled>
+        <svg aria-hidden="true"><use href="#i-send"/></svg><span id="review-share-label">Share with T3</span>
+      </button>
+      <button id="review-revoke" type="button" data-action="revoke">Revoke</button>
+    </div>
+    <p class="st st-loading hint" id="pins-hint" aria-live="polite">Loading T3 chats</p>
+    <p class="st st-empty hint">Choose a chat from the T3 Dock menu.</p>
+    <p class="st st-error hint err">Couldn’t load T3 chats. <button type="button" class="pill" data-action="reload-pins" style="height:22px;padding:0 6px">Retry</button></p>
+    <p id="share-status" role="status" aria-live="polite"></p>
+  </footer>
+</div>
+
+<p id="announce" class="sr" aria-live="polite"></p>
+
+<!-- Templates (clone, fill textContent only) -->
+<template id="tpl-pin"><option value=""></option></template>
+<template id="tpl-check">
+  <tr data-level="unknown" data-signal="">
+    <td><span class="lab"></span><span class="det"></span></td>
+    <td class="baseline"></td>
+    <td class="latest"></td>
+    <td class="delta"></td>
+  </tr>
+</template>
+
+<script>
+(() => {
+  "use strict";
+
+  const STATES = new Set(["idle", "loading", "ready", "error", "revoked"]);
+  const VIEWPORTS = {
+    desktop: { label: "Desktop", width: 1280, height: 800 },
+    tablet: { label: "Tablet", width: 768, height: 1024 },
+    phone: { label: "Phone", width: 390, height: 844 },
+  };
+  const LEVELS = new Set(["same", "changed", "issue", "unknown"]);
+  const SHARE_STATES = new Set(["loading", "empty", "ready", "error"]);
+  const SHARE_MODES = {
+    "local-draft": "Add to T3 draft",
+    "hosted-copy": "Copy & open T3…",
+  };
+  const DEFAULT_SHARE_LABEL = "Share with T3";
+  const ASSESSMENT_OUTCOMES = {
+    ready_for_review: { label: "Ready for review", attr: "ready" },
+    needs_work: { label: "Needs work", attr: "needs_work" },
+  };
+  const DEV_REACT_LABELS = {
+    detected: "React DOM observed",
+    notDetected: "Not detected in sampled DOM",
+    unavailable: "Unavailable",
+  };
+  const DEV_TRANSPORT_LABELS = {
+    https: "HTTPS",
+    httpLoopback: "HTTP (loopback)",
+  };
+  const DEV_FRAMING_LABELS = {
+    cspFrameAncestors: "CSP frame-ancestors directive observed (value not validated)",
+    xFrameOptionsDeny: "X-Frame-Options: DENY",
+    xFrameOptionsSameOrigin: "X-Frame-Options: SAMEORIGIN",
+    noObservedPolicy: "No framing policy observed",
+  };
+  const MAX_ASSESSMENT_SUMMARY = 2000;
+  const MAX_PNG_B64 = 4 * 1024 * 1024;
+  const PNG_B64_RE = /^iVBORw0KGg[o-r][A-Za-z0-9+/]*={0,2}$/;
+  const PNG_DATA_PREFIX = "data:image/png;base64,";
+
+  const $ = (id) => document.getElementById(id);
+  const root = $("review");
+  const originEl = $("origin");
+  const statusEl = $("status");
+  const viewportField = $("viewport");
+  const viewportReadout = $("viewport-readout");
+  const scopeUrl = $("scope-url");
+  const scopeViewport = $("scope-viewport");
+  const scopeShot = $("scope-shot");
+  const startBtn = $("preview-start");
+  const startHint = $("start-hint");
+  const loadingText = $("loading-text");
+  const resultSummary = $("result-summary");
+  const baselineTime = $("baseline-time");
+  const latestTime = $("latest-time");
+  const resultRows = $("result-rows");
+  const resultEmpty = $("result-empty");
+  const resultNote = $("result-note");
+  const devChecksEl = $("dev-checks");
+  const devChecksSummaryEl = $("dev-checks-summary");
+  const devReactRow = $("dev-react-row");
+  const devReactEl = $("dev-react");
+  const devSecuritySub = devChecksEl ? devChecksEl.querySelector(".dev-sub") : null;
+  const devTransportRow = $("dev-transport-row");
+  const devTransportEl = $("dev-transport");
+  const devCspRow = $("dev-csp-row");
+  const devCspEl = $("dev-csp");
+  const devFramingRow = $("dev-framing-row");
+  const devFramingEl = $("dev-framing");
+  const devNosniffRow = $("dev-nosniff-row");
+  const devNosniffEl = $("dev-nosniff");
+  const shotFig = $("review-shot");
+  const shotImg = $("review-shot-img");
+  const shotCaption = $("review-shot-caption");
+  const captureBtn = $("preview-capture");
+  const agentAssessmentEl = $("agent-assessment");
+  const agentOutcomeEl = $("agent-outcome");
+  const agentSummaryEl = $("agent-summary");
+  const agentAssessmentTimeEl = $("agent-assessment-time");
+  const errorMsg = $("review-error-msg");
+  const revokedMsg = $("revoked-msg");
+  const shareEl = $("share");
+  const pinsEl = $("review-pins");
+  const sharedToEl = $("shared-to");
+  const shareBtn = $("review-share");
+  const shareLabelEl = $("review-share-label");
+  const revokeBtn = $("review-revoke");
+  const shareStatus = $("share-status");
+  const announceEl = $("announce");
+  const tplPin = $("tpl-pin");
+  const tplCheck = $("tpl-check");
+  const radios = Array.from(document.querySelectorAll('input[name="viewport"]'));
+
+  let currentState = "idle";
+  let currentPhase = "idle";
+  let isChecking = false;
+  let isShared = false;
+  let selectedViewport = "desktop";
+  let lastNativeViewport = null;
+  let selectedPinId = "";
+  let knownPins = [];
+  let hasReceivedPins = false;
+  let shareState = "loading";
+
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const str = (v, max = 256) =>
+    typeof v === "string"
+      ? v.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").trim().slice(0, max)
+      : "";
+  const multilineStr = (v, max = MAX_ASSESSMENT_SUMMARY) =>
+    typeof v === "string"
+      ? v
+          .replace(/\r\n?/g, "\n")
+          .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim()
+          .slice(0, max)
+      : "";
+  const captureIdStr = (v) => {
+    if (typeof v === "string") return str(v, 128);
+    if (typeof v === "number" && Number.isFinite(v) && Number.isInteger(v)) return String(v);
+    return "";
+  };
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const pick = (obj, keys) => {
+    if (!isObj(obj)) return undefined;
+    for (const k of keys) {
+      if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] !== undefined && obj[k] !== null) {
+        return obj[k];
+      }
+    }
+    return undefined;
+  };
+  const validViewport = (v) =>
+    typeof v === "string" && Object.prototype.hasOwnProperty.call(VIEWPORTS, v) ? v : null;
+
+  function post(msg) {
+    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.veloxReviewPreview;
+    if (h && typeof h.postMessage === "function") {
+      try { h.postMessage(JSON.stringify(msg)); } catch (_) {}
+    }
+  }
+
+  function validatePng(raw, allowRawBase64) {
+    if (typeof raw !== "string" || !raw) return null;
+    let b64 = null;
+    if (raw.startsWith(PNG_DATA_PREFIX)) {
+      b64 = raw.slice(PNG_DATA_PREFIX.length);
+    } else if (allowRawBase64 && !raw.includes(":")) {
+      b64 = raw;
+    } else {
+      return null;
+    }
+    if (b64.length < 16 || b64.length > MAX_PNG_B64 || b64.length % 4 !== 0) return null;
+    if (!PNG_B64_RE.test(b64)) return null;
+    return PNG_DATA_PREFIX + b64;
+  }
+
+  function extractViewportDims(snap) {
+    if (!isObj(snap)) return null;
+    const vp = isObj(snap.viewport) ? snap.viewport : null;
+    const w = num(pick(vp, ["width", "actualWidth", "actual_width"])) ??
+      num(pick(snap, ["viewportWidth", "viewport_width", "actualWidth", "actual_width", "width"]));
+    const h = num(pick(vp, ["height", "actualHeight", "actual_height"])) ??
+      num(pick(snap, ["viewportHeight", "viewport_height", "actualHeight", "actual_height", "height"]));
+    return w !== null && h !== null && w > 0 && h > 0
+      ? { width: Math.round(w), height: Math.round(h) }
+      : null;
+  }
+
+  function fmtDims(d) { return d ? `${d.width}×${d.height}` : ""; }
+  function fmtPx(n) { return n === null ? "" : `${Math.round(n)} px`; }
+  function fmtCount(n) { return n === null ? "" : String(Math.round(n)); }
+  function fmtPartialCount(n, limited) {
+    if (n === null) return "";
+    return limited ? `${Math.round(n)}+` : String(Math.round(n));
+  }
+  function partialDetail(baseDetail, baseLimited, latLimited, anyLimited) {
+    if (!anyLimited) return baseDetail;
+    const suffix = baseLimited && latLimited
+      ? "Partial scan"
+      : baseLimited
+        ? "Partial scan (baseline)"
+        : latLimited
+          ? "Partial scan (latest)"
+          : "Partial scan";
+    return baseDetail ? `${baseDetail} · ${suffix}` : suffix;
+  }
+  const PARTIAL_SIGNALS = new Set(["missing_alt", "missing_label"]);
+  const OPTIMISTIC_SUMMARY_RE = /\b(no issues|improved|all clear|clean|passed)\b/i;
+  function formatTimestamp(raw) {
+    if (!raw) return { display: "", title: "" };
+    if (/^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}/.test(raw)) {
+      const d = new Date(raw);
+      if (!Number.isNaN(d.getTime())) {
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mm = String(d.getMinutes()).padStart(2, "0");
+        const ss = String(d.getSeconds()).padStart(2, "0");
+        return { display: `${hh}:${mm}:${ss}`, title: raw };
+      }
+    }
+    return { display: raw, title: "" };
+  }
+  function fmtDelta(d, unit) {
+    if (typeof d === "string") return str(d, 40);
+    if (typeof d !== "number" || !Number.isFinite(d)) return "";
+    const n = Math.round(d);
+    const suf = unit ? ` ${unit}` : "";
+    if (n === 0) return `0${suf}`;
+    return `${n > 0 ? "+" : ""}${n}${suf}`;
+  }
+
+  function metricRow(opts) {
+    const {
+      signal, label, detail, baseVal, latVal, rawDelta, unit, fmt,
+      baseFmt, latFmt, issueWhenPositive, suppressDelta,
+    } = opts;
+    if (baseVal === null && latVal === null && (suppressDelta || rawDelta === undefined)) return null;
+    const dVal = suppressDelta
+      ? null
+      : (num(rawDelta) ?? (baseVal !== null && latVal !== null ? latVal - baseVal : null));
+    let level = "unknown";
+    if (issueWhenPositive && latVal !== null && latVal > 0) level = "issue";
+    else if (suppressDelta) level = "unknown";
+    else if (dVal !== null && dVal !== 0) level = "changed";
+    else if (latVal !== null || baseVal !== null) level = "same";
+    const formatBase = baseFmt || fmt;
+    const formatLat = latFmt || fmt;
+    return {
+      signal,
+      label,
+      detail: detail || "",
+      baseline: formatBase(baseVal),
+      latest: formatLat(latVal),
+      delta: suppressDelta ? "" : (typeof rawDelta === "string" ? str(rawDelta, 40) : fmtDelta(dVal, unit)),
+      level,
+    };
+  }
+
+  function adaptResult(result, payload) {
+    const out = {
+      viewport: null,
+      baselineTime: "",
+      latestTime: "",
+      summary: "",
+      note: "",
+      checkedByAgent: false,
+      baselineCreated: false,
+      baseScanLimited: false,
+      latScanLimited: false,
+      scanLimited: false,
+      rows: [],
+      image: null,
+    };
+    if (!isObj(result)) return out;
+
+    const src = isObj(result.metrics) && (isObj(result.metrics.baseline) || isObj(result.metrics.latest))
+      ? result.metrics
+      : result;
+    const baseSnap = isObj(src.baseline) ? src.baseline : null;
+    const latSnap = isObj(src.latest) ? src.latest
+      : isObj(src.current) ? src.current
+      : isObj(src.metrics) ? src.metrics
+      : src;
+    const deltaObj = isObj(src.delta) ? src.delta
+      : isObj(src.diff) ? src.diff
+      : isObj(src.changes) ? src.changes
+      : null;
+
+    const baselineCreated = pick(result, ["baselineCreated", "baseline_created"]) === true;
+    const rawBaseLimited = pick(baseSnap, ["scanLimited", "scan_limited"]);
+    const rawLatLimited = pick(latSnap, ["scanLimited", "scan_limited"]);
+    const rawResultLimited = pick(result, ["scanLimited", "scan_limited"]);
+    const hasPerSampleLimited = typeof rawBaseLimited === "boolean" || typeof rawLatLimited === "boolean";
+    const baseScanLimited = rawBaseLimited === true || (!hasPerSampleLimited && rawResultLimited === true);
+    const latScanLimited = rawLatLimited === true || (!hasPerSampleLimited && rawResultLimited === true);
+    const scanLimited = baseScanLimited || latScanLimited || rawResultLimited === true;
+
+    out.baselineCreated = baselineCreated;
+    out.baseScanLimited = baseScanLimited;
+    out.latScanLimited = latScanLimited;
+    out.scanLimited = scanLimited;
+
+    const baseDims = extractViewportDims(baseSnap);
+    const latDims = extractViewportDims(latSnap) || extractViewportDims(result);
+    out.viewport = latDims;
+
+    out.baselineTime = str(
+      pick(result, ["baselineAt", "baseline_at", "baselineTime", "baseline_time"]) ??
+        pick(baseSnap, ["capturedAt", "captured_at", "timestamp"]),
+      64
+    );
+    out.latestTime = str(
+      pick(result, ["latestAt", "latest_at", "latestTime", "latest_time", "capturedAt", "captured_at"]) ??
+        pick(latSnap, ["capturedAt", "captured_at", "timestamp"]),
+      64
+    );
+    out.summary = str(pick(result, ["summary"]), 80);
+    out.note = str(pick(result, ["note"]), 240);
+    const provenance = pick(result, ["source", "checkedBy", "checked_by"]) ??
+      pick(payload, ["checkedBy", "checked_by"]);
+    const checkedByAgentFlag = pick(result, ["checkedByAgent", "checked_by_agent"]) ??
+      pick(payload, ["checkedByAgent", "checked_by_agent"]);
+    out.checkedByAgent = checkedByAgentFlag === true || provenance === "agent";
+
+    const explicitRows = Array.isArray(result.checks) ? result.checks : Array.isArray(result.rows) ? result.rows : null;
+    if (explicitRows) {
+      for (const item of explicitRows) {
+        if (!isObj(item)) continue;
+        const label = str(pick(item, ["label", "name", "title"]), 80);
+        if (!label) continue;
+        const signal = str(pick(item, ["signal", "id", "key"]), 40);
+        const lvl = str(item.level, 16);
+        const partialRow = scanLimited && PARTIAL_SIGNALS.has(signal);
+        let detail = str(pick(item, ["detail", "description"]), 120);
+        if (partialRow && !/partial scan/i.test(detail)) {
+          detail = partialDetail(detail, baseScanLimited, latScanLimited, true);
+        }
+        const safeLevel = LEVELS.has(lvl) ? lvl : "unknown";
+        out.rows.push({
+          signal,
+          label,
+          detail,
+          baseline: str(item.baseline == null ? "" : String(item.baseline), 40),
+          latest: str(item.latest == null ? "" : String(item.latest), 40),
+          delta: partialRow ? "" : str(item.delta == null ? "" : String(item.delta), 40),
+          level: partialRow && safeLevel !== "issue" ? "unknown" : safeLevel,
+        });
+      }
+    } else {
+      if (baseDims || latDims) {
+        const same = Boolean(baseDims && latDims && baseDims.width === latDims.width && baseDims.height === latDims.height);
+        const deltaStr = str(pick(deltaObj, ["viewport"]), 40) || (baseDims && latDims ? (same ? "Same" : "Resized") : "");
+        out.rows.push({
+          signal: "viewport",
+          label: "Viewport size",
+          detail: "Actual layout dimensions",
+          baseline: fmtDims(baseDims),
+          latest: fmtDims(latDims),
+          delta: deltaStr,
+          level: baseDims && latDims ? (same ? "same" : "changed") : "same",
+        });
+      }
+
+      const overflowKeys = ["overflowPx", "overflow_px", "horizontalOverflowPx", "horizontal_overflow_px", "overflow"];
+      const altKeys = ["missingAlt", "missing_alt", "missingAltCount", "missing_alt_count", "imagesWithoutAlt", "images_without_alt"];
+      const labelKeys = ["missingLabel", "missing_label", "missingLabels", "missing_labels", "missingLabelCount", "missing_label_count", "unlabeledControls", "unlabeled_controls"];
+      const fmtBaseA11y = (n) => fmtPartialCount(n, baseScanLimited);
+      const fmtLatA11y = (n) => fmtPartialCount(n, latScanLimited);
+
+      const rows = [
+        metricRow({
+          signal: "overflow",
+          label: "Horizontal overflow",
+          detail: "Content wider than viewport",
+          baseVal: num(pick(baseSnap, overflowKeys)),
+          latVal: num(pick(latSnap, overflowKeys)),
+          rawDelta: pick(deltaObj, overflowKeys),
+          unit: "px",
+          fmt: fmtPx,
+          issueWhenPositive: true,
+        }),
+        metricRow({
+          signal: "missing_alt",
+          label: "Images missing alt",
+          detail: partialDetail("Images without alt text", baseScanLimited, latScanLimited, scanLimited),
+          baseVal: num(pick(baseSnap, altKeys)),
+          latVal: num(pick(latSnap, altKeys)),
+          rawDelta: scanLimited ? undefined : pick(deltaObj, altKeys),
+          unit: "",
+          fmt: fmtCount,
+          baseFmt: fmtBaseA11y,
+          latFmt: fmtLatA11y,
+          issueWhenPositive: true,
+          suppressDelta: scanLimited,
+        }),
+        metricRow({
+          signal: "missing_label",
+          label: "Controls missing label",
+          detail: partialDetail("Interactive elements without a label", baseScanLimited, latScanLimited, scanLimited),
+          baseVal: num(pick(baseSnap, labelKeys)),
+          latVal: num(pick(latSnap, labelKeys)),
+          rawDelta: scanLimited ? undefined : pick(deltaObj, labelKeys),
+          unit: "",
+          fmt: fmtCount,
+          baseFmt: fmtBaseA11y,
+          latFmt: fmtLatA11y,
+          issueWhenPositive: true,
+          suppressDelta: scanLimited,
+        }),
+      ];
+      for (const r of rows) if (r) out.rows.push(r);
+    }
+
+    const imgCandidate = pick(result, ["image", "screenshot"]);
+    const imgDataUrl = pick(result, ["imagePngDataUrl", "image_png_data_url", "imageDataUrl", "image_data_url"]) ??
+      (typeof imgCandidate === "string" ? imgCandidate : pick(imgCandidate, ["dataUrl", "data_url", "src"]));
+    const imgB64 = pick(result, ["imagePngBase64", "image_png_base64"]) ??
+      pick(imgCandidate, ["base64", "pngBase64", "image_png_base64"]) ??
+      pick(payload, ["imagePngBase64", "image_png_base64"]);
+    const safeSrc = validatePng(imgDataUrl, false) || validatePng(imgB64, true);
+    if (safeSrc) {
+      const cap = str(pick(imgCandidate, ["caption"]) ?? pick(result, ["imageCaption", "image_caption"]), 120) ||
+        (latDims ? `Captured viewport ${fmtDims(latDims)}` : "Captured viewport");
+      out.image = {
+        src: safeSrc,
+        caption: cap,
+        alt: latDims ? `Preview screenshot (${fmtDims(latDims)})` : "Preview screenshot",
+      };
+    }
+    return out;
+  }
+
+  function syncViewportUI(actualDims) {
+    const preset = VIEWPORTS[selectedViewport] || VIEWPORTS.desktop;
+    viewportField.dataset.preset = selectedViewport;
+    for (const r of radios) r.checked = r.value === selectedViewport;
+    viewportReadout.textContent = actualDims ? fmtDims(actualDims) : fmtDims(preset);
+    scopeViewport.textContent = `${preset.label} · ${fmtDims(preset)}`;
+  }
+
+  function normalizePinMode(rawMode) {
+    if (rawMode === undefined || rawMode === null) return "local-draft";
+    if (typeof rawMode === "string" && Object.prototype.hasOwnProperty.call(SHARE_MODES, rawMode)) {
+      return rawMode;
+    }
+    return null;
+  }
+
+  function normalizePins(raw) {
+    if (!Array.isArray(raw)) return null;
+    const seen = new Set();
+    const list = [];
+    for (const item of raw) {
+      if (!isObj(item)) continue;
+      const id = str(item.id, 128);
+      if (!id || seen.has(id)) continue;
+      const mode = normalizePinMode(item.mode);
+      if (!mode) continue;
+      seen.add(id);
+      list.push({ id, name: str(item.name, 120) || id, mode });
+    }
+    return list;
+  }
+
+  function renderPins(pins, explicitState) {
+    if (pins !== null) {
+      knownPins = pins;
+      hasReceivedPins = true;
+    }
+    if (SHARE_STATES.has(explicitState)) {
+      shareState = explicitState;
+    } else if (!hasReceivedPins) {
+      shareState = "loading";
+    } else {
+      shareState = knownPins.length ? "ready" : "empty";
+    }
+    shareEl.dataset.state = shareState;
+
+    if (!knownPins.some((p) => p.id === selectedPinId)) selectedPinId = "";
+
+    pinsEl.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    placeholder.selected = !selectedPinId;
+    placeholder.textContent = "Choose a T3 chat";
+    pinsEl.appendChild(placeholder);
+
+    for (const pin of knownPins) {
+      const opt = tplPin.content.firstElementChild.cloneNode(true);
+      opt.value = pin.id;
+      opt.textContent = pin.name;
+      if (pin.id === selectedPinId) opt.selected = true;
+      pinsEl.appendChild(opt);
+    }
+    pinsEl.value = selectedPinId;
+  }
+
+  function getSelectedPin() {
+    if (!selectedPinId) return null;
+    const pin = knownPins.find((p) => p.id === selectedPinId);
+    if (!pin || !Object.prototype.hasOwnProperty.call(SHARE_MODES, pin.mode)) return null;
+    return pin;
+  }
+
+  function updateShareControls() {
+    const canPick = currentState === "ready" && !isChecking && !isShared && shareState === "ready";
+    const selectedPin = getSelectedPin();
+    const mode = selectedPin ? selectedPin.mode : null;
+    pinsEl.disabled = !canPick;
+    shareLabelEl.textContent = mode ? SHARE_MODES[mode] : DEFAULT_SHARE_LABEL;
+    shareBtn.disabled = !canPick || !selectedPin;
+    revokeBtn.disabled = currentState !== "ready" || !isShared;
+  }
+
+  function clearShot() {
+    shotImg.removeAttribute("src");
+    shotImg.alt = "";
+    shotCaption.textContent = "";
+    shotFig.hidden = true;
+    scopeShot.hidden = true;
+  }
+
+  const lookup = (map, key) =>
+    typeof key === "string" && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+
+  function formatCspObservation(enforced, reportOnly) {
+    if (typeof enforced !== "boolean" || typeof reportOnly !== "boolean") return null;
+    if (enforced && reportOnly) return "CSP header observed + report-only (syntax not validated)";
+    if (enforced) return "CSP header observed (syntax not validated)";
+    if (reportOnly) return "Report-only header observed (syntax not validated)";
+    return "No header observed";
+  }
+
+  function formatNosniffObservation(nosniff) {
+    if (typeof nosniff !== "boolean") return null;
+    return nosniff ? "X-Content-Type-Options: nosniff" : "No nosniff header observed";
+  }
+
+  function adaptDiagnostics(result) {
+    if (!isObj(result) || !isObj(result.latest) || !isObj(result.latest.diagnostics)) return null;
+    const raw = result.latest.diagnostics;
+
+    const reactKey = typeof raw.react === "string" && Object.prototype.hasOwnProperty.call(DEV_REACT_LABELS, raw.react)
+      ? raw.react
+      : null;
+    const react = reactKey ? DEV_REACT_LABELS[reactKey] : null;
+
+    const sec = isObj(raw.security) ? raw.security : null;
+    const transport = sec ? lookup(DEV_TRANSPORT_LABELS, sec.transport) : null;
+    const csp = sec ? formatCspObservation(sec.cspEnforcedHeader, sec.cspReportOnlyHeader) : null;
+    const framing = sec ? lookup(DEV_FRAMING_LABELS, sec.framing) : null;
+    const nosniff = sec ? formatNosniffObservation(sec.nosniff) : null;
+
+    const hasSecurity = Boolean(transport || csp || framing || nosniff);
+    const hasMeaningfulReact = reactKey === "detected" || reactKey === "notDetected";
+    if (!hasMeaningfulReact && !hasSecurity) return null;
+
+    return { react, hasSecurity, transport, csp, framing, nosniff };
+  }
+
+  function setDevRow(rowEl, valEl, text) {
+    if (text) {
+      valEl.textContent = text;
+      rowEl.hidden = false;
+    } else {
+      valEl.textContent = "";
+      rowEl.hidden = true;
+    }
+  }
+
+  function clearDevChecks() {
+    devChecksEl.hidden = true;
+    devChecksEl.open = false;
+    devChecksSummaryEl.textContent = "";
+    setDevRow(devReactRow, devReactEl, "");
+    if (devSecuritySub) devSecuritySub.hidden = true;
+    setDevRow(devTransportRow, devTransportEl, "");
+    setDevRow(devCspRow, devCspEl, "");
+    setDevRow(devFramingRow, devFramingEl, "");
+    setDevRow(devNosniffRow, devNosniffEl, "");
+  }
+
+  function renderDevChecks(diagnostics) {
+    if (!diagnostics) {
+      clearDevChecks();
+      return;
+    }
+    devChecksSummaryEl.textContent = "";
+    setDevRow(devReactRow, devReactEl, diagnostics.react);
+    if (devSecuritySub) devSecuritySub.hidden = !diagnostics.hasSecurity;
+    setDevRow(devTransportRow, devTransportEl, diagnostics.transport);
+    setDevRow(devCspRow, devCspEl, diagnostics.csp);
+    setDevRow(devFramingRow, devFramingEl, diagnostics.framing);
+    setDevRow(devNosniffRow, devNosniffEl, diagnostics.nosniff);
+    devChecksEl.hidden = false;
+  }
+
+  function adaptAssessment(payload, result) {
+    const raw = pick(payload, ["agentAssessment", "agent_assessment"]) ??
+      pick(result, ["agentAssessment", "agent_assessment"]);
+    if (!isObj(raw)) return null;
+
+    const outcomeKey = typeof raw.outcome === "string" ? raw.outcome : "";
+    const outcome = Object.prototype.hasOwnProperty.call(ASSESSMENT_OUTCOMES, outcomeKey)
+      ? ASSESSMENT_OUTCOMES[outcomeKey]
+      : null;
+    if (!outcome) return null;
+
+    const summary = multilineStr(raw.summary, MAX_ASSESSMENT_SUMMARY);
+    if (!summary) return null;
+
+    const resultCaptureId = captureIdStr(
+      pick(result, ["captureId", "capture_id"]) ??
+        pick(isObj(result) ? result.latest : null, ["captureId", "capture_id"])
+    );
+    const assessmentCaptureId = captureIdStr(pick(raw, ["captureId", "capture_id"]));
+    if (resultCaptureId && assessmentCaptureId !== resultCaptureId) return null;
+
+    const reportedAt = str(pick(raw, ["reportedAt", "reported_at"]), 64);
+    return {
+      outcomeAttr: outcome.attr,
+      outcomeLabel: outcome.label,
+      summary,
+      reportedAt,
+    };
+  }
+
+  function clearAssessment() {
+    agentAssessmentEl.hidden = true;
+    delete agentOutcomeEl.dataset.outcome;
+    agentOutcomeEl.textContent = "";
+    agentSummaryEl.textContent = "";
+    agentAssessmentTimeEl.textContent = "";
+    agentAssessmentTimeEl.removeAttribute("title");
+    agentAssessmentTimeEl.removeAttribute("aria-label");
+  }
+
+  function renderAssessment(assessment) {
+    if (!assessment) {
+      clearAssessment();
+      return;
+    }
+    agentOutcomeEl.dataset.outcome = assessment.outcomeAttr;
+    agentOutcomeEl.textContent = assessment.outcomeLabel;
+    agentSummaryEl.textContent = assessment.summary;
+    const ts = formatTimestamp(assessment.reportedAt);
+    agentAssessmentTimeEl.textContent = ts.display ? `Reported ${ts.display}` : "";
+    if (ts.title) {
+      agentAssessmentTimeEl.title = ts.title;
+      agentAssessmentTimeEl.setAttribute("aria-label", `Reported ${ts.title}`);
+    } else {
+      agentAssessmentTimeEl.removeAttribute("title");
+      agentAssessmentTimeEl.removeAttribute("aria-label");
+    }
+    agentAssessmentEl.hidden = false;
+  }
+
+  function formatResultSummary(adapted, issues, changed) {
+    if (adapted.summary) {
+      if (!adapted.scanLimited) return adapted.summary;
+      if (!OPTIMISTIC_SUMMARY_RE.test(adapted.summary)) {
+        return /partial/i.test(adapted.summary) ? adapted.summary : `${adapted.summary} · Partial scan`;
+      }
+    }
+    if (adapted.rows.length === 0) return "";
+    const parts = [];
+    if (adapted.baselineCreated) parts.push("Baseline captured");
+    if (issues > 0) parts.push(`${issues} ${issues === 1 ? "issue" : "issues"}`);
+    else if (!adapted.baselineCreated && changed > 0) parts.push(`${changed} changed`);
+    if (adapted.scanLimited) parts.push("Partial scan");
+    if (parts.length > 0) return parts.join(" · ");
+    return "No issues";
+  }
+
+  function renderResult(adapted, errorNote) {
+    resultRows.textContent = "";
+    let issues = 0;
+    let changed = 0;
+    for (const row of adapted.rows) {
+      if (row.level === "issue") issues++;
+      else if (row.level === "changed") changed++;
+      const tr = tplCheck.content.firstElementChild.cloneNode(true);
+      tr.dataset.level = row.level;
+      tr.dataset.signal = row.signal;
+      tr.querySelector(".lab").textContent = row.label;
+      tr.querySelector(".det").textContent = row.detail;
+      tr.querySelector(".baseline").textContent = row.baseline;
+      tr.querySelector(".latest").textContent = row.latest;
+      tr.querySelector(".delta").textContent = row.delta;
+      resultRows.appendChild(tr);
+    }
+    resultEmpty.hidden = adapted.rows.length > 0;
+    const partialNote = adapted.scanLimited && !adapted.note
+      ? "Partial scan: accessibility counts cover only the scanned prefix and are not compared."
+      : "";
+    const note = errorNote
+      ? (adapted.note || errorNote)
+      : (adapted.note || partialNote);
+    resultNote.textContent = adapted.checkedByAgent && !errorNote
+      ? (note ? `${note} · Checked by agent` : "Checked by agent")
+      : note;
+    resultNote.classList.toggle("err", Boolean(errorNote && resultNote.textContent));
+
+    const baseTs = formatTimestamp(adapted.baselineTime);
+    baselineTime.textContent = baseTs.display ? `Baseline ${baseTs.display}` : "";
+    if (baseTs.title) {
+      baselineTime.title = baseTs.title;
+      baselineTime.setAttribute("aria-label", `Baseline ${baseTs.title}`);
+    } else {
+      baselineTime.removeAttribute("title");
+      baselineTime.removeAttribute("aria-label");
+    }
+
+    const latestTs = formatTimestamp(adapted.latestTime);
+    latestTime.textContent = latestTs.display ? `Latest ${latestTs.display}` : "";
+    if (latestTs.title) {
+      latestTime.title = latestTs.title;
+      latestTime.setAttribute("aria-label", `Latest ${latestTs.title}`);
+    } else {
+      latestTime.removeAttribute("title");
+      latestTime.removeAttribute("aria-label");
+    }
+    resultSummary.textContent = formatResultSummary(adapted, issues, changed);
+
+    if (adapted.image) {
+      shotImg.src = adapted.image.src;
+      shotImg.alt = adapted.image.alt;
+      shotCaption.textContent = adapted.image.caption;
+      shotFig.hidden = false;
+      scopeShot.hidden = false;
+    } else {
+      clearShot();
+    }
+    return { issues, changed };
+  }
+
+  function render(rawPayload) {
+    const payload = isObj(rawPayload) ? rawPayload : {};
+    const nextState = STATES.has(payload.state) ? payload.state : "idle";
+    const prevPhase = currentPhase;
+    currentState = nextState;
+
+    const readyChecking = nextState === "ready" && payload.checking === true;
+    const readyError = nextState === "ready" ? str(payload.error, 512) : "";
+    const hasReadyError = !readyChecking && Boolean(readyError);
+    isChecking = nextState === "loading" || readyChecking;
+
+    const nativeVp = validViewport(payload.viewport);
+    if (nativeVp && nativeVp !== lastNativeViewport) {
+      selectedViewport = nativeVp;
+      lastNativeViewport = nativeVp;
+    }
+
+    const origin = str(payload.origin, 160);
+    const url = str(payload.url, 240);
+    originEl.textContent = origin;
+    originEl.title = origin;
+    scopeUrl.textContent = url || origin;
+    scopeUrl.title = url || origin;
+
+    isShared = nextState === "ready" && payload.shared === true;
+    root.dataset.state = nextState;
+    if (isShared) root.dataset.shared = "true";
+    else delete root.dataset.shared;
+
+    root.setAttribute("aria-busy", isChecking ? "true" : "false");
+    viewportField.disabled = isChecking;
+    startBtn.disabled = isChecking;
+    startBtn.setAttribute("aria-busy", isChecking ? "true" : "false");
+    captureBtn.disabled = isChecking;
+    captureBtn.setAttribute("aria-busy", isChecking ? "true" : "false");
+
+    const pins = normalizePins(payload.pins);
+    const explicitShareState = str(pick(payload, ["pinsState", "pins_state"]), 16) ||
+      (pick(payload, ["pinsError", "pins_error"]) ? "error" : "");
+    if (pins && !pins.some((p) => p.id === selectedPinId)) {
+      selectedPinId = "";
+    }
+    const suggestedPin = str(pick(payload, ["pinId", "pin_id"]), 128);
+    if (!selectedPinId && suggestedPin && pins && pins.some((p) => p.id === suggestedPin)) {
+      selectedPinId = suggestedPin;
+    }
+    renderPins(pins, explicitShareState);
+
+    const statusText = str(payload.status, 512);
+    const shortStatus = statusText.length <= 18 ? statusText : "";
+
+    if (nextState === "ready") {
+      const adapted = adaptResult(payload.result, payload);
+      const { issues, changed } = renderResult(adapted, hasReadyError ? readyError : "");
+      renderDevChecks(adaptDiagnostics(payload.result));
+      if (readyChecking || hasReadyError) clearAssessment();
+      else renderAssessment(adaptAssessment(payload, payload.result));
+      syncViewportUI(adapted.viewport);
+
+      const sharedName = str(pick(payload, ["sharedTo", "shared_to"]), 120) ||
+        (knownPins.find((p) => p.id === selectedPinId)?.name || "T3 chat");
+      sharedToEl.textContent = isShared ? sharedName : "";
+
+      if (readyChecking) {
+        statusEl.dataset.tone = "busy";
+        statusEl.textContent = "Checking";
+      } else if (hasReadyError) {
+        statusEl.dataset.tone = "error";
+        statusEl.textContent = "Check failed";
+      } else if (isShared) {
+        statusEl.dataset.tone = "ok";
+        statusEl.textContent = shortStatus || "Shared";
+      } else if (issues > 0) {
+        statusEl.dataset.tone = "error";
+        statusEl.textContent = shortStatus || `${issues} ${issues === 1 ? "issue" : "issues"}`;
+      } else if (changed > 0) {
+        statusEl.dataset.tone = "changed";
+        statusEl.textContent = shortStatus || "Changed";
+      } else if (adapted.scanLimited) {
+        statusEl.dataset.tone = "idle";
+        statusEl.textContent = shortStatus || "Partial scan";
+      } else {
+        statusEl.dataset.tone = "ok";
+        statusEl.textContent = shortStatus || "Ready";
+      }
+    } else {
+      syncViewportUI(null);
+      sharedToEl.textContent = "";
+      resultNote.classList.remove("err");
+      clearDevChecks();
+      clearAssessment();
+      if (nextState !== "loading") clearShot();
+      if (nextState === "idle") {
+        statusEl.dataset.tone = "idle";
+        statusEl.textContent = shortStatus || "Not started";
+        startHint.textContent = str(payload.hint, 160);
+      } else if (nextState === "loading") {
+        statusEl.dataset.tone = "busy";
+        statusEl.textContent = "Checking";
+        loadingText.textContent = str(payload.status, 120) || "Checking the page";
+      } else if (nextState === "error") {
+        statusEl.dataset.tone = "error";
+        statusEl.textContent = "Error";
+        errorMsg.textContent = str(payload.error, 512) || statusText || "Unable to complete the review.";
+      } else if (nextState === "revoked") {
+        statusEl.dataset.tone = "revoked";
+        statusEl.textContent = shortStatus || "Revoked";
+        const revokedTarget = str(pick(payload, ["sharedTo", "shared_to"]), 120);
+        revokedMsg.textContent = statusText && statusText.toLowerCase() !== "revoked"
+          ? statusText
+          : revokedTarget
+            ? `Sharing with ${revokedTarget} has been revoked. Start a new review to share again.`
+            : "This review is no longer shared. Start a new review to share again.";
+      }
+    }
+
+    const shareErr = str(pick(payload, ["shareError", "share_error"]), 200);
+    const shareMsg = str(pick(payload, ["shareStatus", "share_status"]), 200);
+    if (shareErr) {
+      shareStatus.dataset.tone = "error";
+      shareStatus.textContent = shareErr;
+    } else {
+      delete shareStatus.dataset.tone;
+      shareStatus.textContent = shareMsg;
+    }
+
+    updateShareControls();
+
+    const nextPhase = nextState === "ready"
+      ? (readyChecking ? "ready:checking" : hasReadyError ? "ready:error" : "ready")
+      : nextState;
+    currentPhase = nextPhase;
+    if (prevPhase !== nextPhase) {
+      announceEl.textContent = nextPhase === "ready" ? "Review ready"
+        : nextPhase === "ready:checking" ? "Checking the page"
+        : nextPhase === "ready:error" ? "Check failed"
+        : nextPhase === "error" ? "Review failed"
+        : nextPhase === "revoked" ? "Review sharing revoked"
+        : "";
+    }
+  }
+
+  viewportField.addEventListener("change", (e) => {
+    if (isChecking) return;
+    const vp = validViewport(e.target && e.target.value);
+    if (!vp) return;
+    selectedViewport = vp;
+    syncViewportUI(null);
+  });
+
+  pinsEl.addEventListener("change", () => {
+    selectedPinId = str(pinsEl.value, 128);
+    updateShareControls();
+  });
+
+  root.addEventListener("click", (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest("button[data-action]") : null;
+    if (!btn || btn.disabled) return;
+    const action = btn.dataset.action;
+    if (action === "close") {
+      post({ kind: "close" });
+    } else if (action === "start") {
+      lastNativeViewport = null;
+      post({ kind: "start", viewport: selectedViewport });
+    } else if (action === "capture") {
+      lastNativeViewport = null;
+      post({ kind: "capture", viewport: selectedViewport });
+    } else if (action === "share") {
+      const selectedPin = getSelectedPin();
+      if (currentState === "ready" && !isChecking && !isShared && shareState === "ready" && selectedPin) {
+        post({ kind: "share", pinId: selectedPin.id });
+      }
+    } else if (action === "revoke") {
+      if (currentState === "ready" && isShared) {
+        post({ kind: "revoke" });
+      }
+    } else if (action === "reload-pins") {
+      post({ kind: "ready" });
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      post({ kind: "close" });
+    }
+  });
+
+  window.veloxReviewPreviewState = render;
+  render({ state: "idle" });
+  post({ kind: "ready" });
+})();
+</script>
+</body>
+</html>

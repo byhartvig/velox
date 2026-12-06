@@ -1,0 +1,14 @@
+[package]
+name = "velox-mcp"
+version.workspace = true
+edition.workspace = true
+default-run = "velox-mcp"
+
+[[bin]]
+name = "VeloxReviewMCP"
+path = "src/review_main.rs"
+
+[dependencies]
+velox-core = { path = "../velox-core" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }

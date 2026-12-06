@@ -1,0 +1,390 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings</title>
+<style>
+:root {
+  --bg: #FFFFFF; --side: #FAFAFA; --fg: #111113; --fg2: #63636B; --fg3: #8E8E96;
+  --muted: rgba(0,0,0,.045); --muted2: rgba(0,0,0,.075); --track: rgba(0,0,0,.14);
+  --accent: #0066FF; --accent-soft: rgba(0,102,255,.11); --knob: #fff; --pop: #fff;
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 28px rgba(0,0,0,.10); --danger: #DC2626;
+}
+:root[data-dark] {
+  --bg: #111113; --side: #161618; --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+  --muted: rgba(255,255,255,.06); --muted2: rgba(255,255,255,.10); --track: rgba(255,255,255,.18);
+  --knob: #F4F4F6; --pop: #1F1F23; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px rgba(0,0,0,.5); --danger: #F87171;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body { display: flex; overflow: hidden; }
+button { all: unset; cursor: pointer; box-sizing: border-box; }
+input, textarea { font: inherit; color: inherit; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* Sidebar */
+nav { width: 240px; flex: none; background: var(--side); padding: 22px 12px; overflow-y: auto; }
+nav h1 { font-size: 15px; font-weight: 600; margin: 4px 10px 14px; letter-spacing: -.01em; }
+.search { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; margin: 0 0 14px; border-radius: 8px; background: var(--muted); color: var(--fg3); }
+.search input { all: unset; flex: 1; font-size: 13px; color: var(--fg); }
+.search input::placeholder { color: var(--fg3); }
+.search svg { width: 14px; height: 14px; }
+.cat { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 8px; color: var(--fg2); font-size: 13.5px; transition: background .12s, color .12s; }
+.cat:hover { background: var(--muted); color: var(--fg); }
+.cat.on { background: var(--muted2); color: var(--fg); font-weight: 500; }
+.cat svg { width: 15px; height: 15px; }
+
+/* Content */
+main { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+.wrap { max-width: 680px; padding: 44px 56px 96px; }
+main h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; margin: 0 0 4px; }
+.lead { color: var(--fg3); margin: 0 0 12px; font-size: 13.5px; }
+.group { margin-top: 30px; }
+.group > h3 { font-size: 12.5px; font-weight: 600; color: var(--fg3); margin: 0 0 4px; }
+.row { display: flex; align-items: center; gap: 24px; padding: 12px 0; min-height: 56px; }
+.row .txt { flex: 1; min-width: 0; }
+.row .lbl { font-size: 14px; }
+.row .desc { font-size: 12.5px; color: var(--fg3); margin-top: 1px; }
+.row.col { flex-direction: column; align-items: stretch; gap: 10px; padding-top: 4px; min-height: 0; }
+.found { font-size: 12px; color: var(--fg3); margin-bottom: -4px; }
+.empty-search { color: var(--fg3); padding: 40px 0; }
+
+/* Toggle */
+.tog { width: 34px; height: 20px; border-radius: 10px; background: var(--track); position: relative; transition: background .18s ease; flex: none; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--knob); box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .2s cubic-bezier(.3,.7,.4,1); }
+.tog.on { background: var(--accent); }
+.tog.on::after { transform: translateX(14px); background: #fff; }
+
+/* Segmented */
+.seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--muted); flex: none; }
+.seg button { padding: 4px 12px; border-radius: 7px; font-size: 13px; color: var(--fg2); transition: background .12s, color .12s; }
+.seg button:hover { color: var(--fg); }
+.seg button.on { background: var(--pop); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); font-weight: 500; }
+
+/* Select (text + one chevron, custom popover) */
+.sel { position: relative; flex: none; }
+.sel > button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px 0 10px; border-radius: 8px; font-size: 13.5px; color: var(--fg); }
+.sel > button:hover { background: var(--muted); }
+.sel > button svg { width: 14px; height: 14px; color: var(--fg3); }
+.pop { position: absolute; right: 0; top: 34px; z-index: 10; min-width: 200px; max-height: 320px; overflow-y: auto; padding: 4px; border-radius: 12px; background: var(--pop); box-shadow: var(--shadow); animation: pop .14s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+.pop button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: 8px; font-size: 13.5px; }
+.pop button:hover { background: var(--muted); }
+.pop button .t { flex: 1; }
+.pop button .d { display: block; font-size: 12px; color: var(--fg3); }
+.pop button svg { width: 14px; height: 14px; color: var(--accent); }
+
+/* Swatches */
+.sw { display: flex; gap: 8px; flex: none; }
+.sw button { width: 20px; height: 20px; border-radius: 50%; position: relative; transition: transform .12s; }
+.sw button:hover { transform: scale(1.1); }
+.sw button.on::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px currentColor; }
+
+/* Stepper */
+.step { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.step button { width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg2); }
+.step button:hover { background: var(--muted); color: var(--fg); }
+.step span { min-width: 28px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* Inputs */
+.inp { width: 260px; height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--muted); outline: none; font-size: 13.5px; transition: box-shadow .12s, background .12s; flex: none; }
+.inp:focus, .area:focus { background: transparent; box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 4px var(--accent-soft); }
+.area { width: 100%; min-height: 110px; padding: 10px 12px; border: 0; border-radius: 10px; background: var(--muted); outline: none; resize: vertical; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.inp.wide { width: 100%; flex: 1; }
+
+/* Lists */
+.list { display: flex; flex-direction: column; }
+.item { display: flex; align-items: center; gap: 12px; padding: 7px 8px; margin: 0 -8px; border-radius: 8px; font-size: 13.5px; }
+.item:hover { background: var(--muted); }
+.item .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .s { color: var(--fg3); font-size: 12.5px; }
+.item .x { width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg3); opacity: 0; }
+.item:hover .x { opacity: 1; }
+.item .x:hover { color: var(--fg); background: var(--muted2); }
+.item .x svg { width: 14px; height: 14px; }
+.none { color: var(--fg3); font-size: 13px; padding: 4px 0; }
+.add { display: flex; gap: 8px; margin-top: 6px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--accent); }
+.btn:hover { background: var(--accent-soft); }
+.btn.danger { color: var(--danger); }
+.btn.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.btn svg { width: 14px; height: 14px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(10px); opacity: 0; background: var(--fg); color: var(--bg); font-size: 13px; padding: 8px 14px; border-radius: 10px; transition: opacity .2s, transform .2s; pointer-events: none; }
+.toast.show { opacity: 1; transform: translateX(-50%); }
+main::-webkit-scrollbar, nav::-webkit-scrollbar { width: 0; }
+</style>
+</head>
+<body>
+<nav>
+  <h1>Settings</h1>
+  <label class="search"><span data-i="search"></span><input id="q" placeholder="Search settings" autocomplete="off" spellcheck="false"></label>
+  <div id="cats"></div>
+</nav>
+<main id="main"><div class="wrap" id="content"></div></main>
+<div class="toast" id="toast"></div>
+<script>
+const ICONS = __ICONS__;
+const NS = 'http://www.w3.org/2000/svg';
+const icon = name => { const s = document.createElementNS(NS, 'svg'); s.setAttribute('viewBox', '0 0 24 24');
+  for (const [t, a] of (ICONS[name] || [])) { const n = document.createElementNS(NS, t); for (const k in a) n.setAttribute(k, a[k]); s.appendChild(n); } return s; };
+document.querySelectorAll('[data-i]').forEach(el => el.prepend(icon(el.dataset.i)));
+const post = m => { try { webkit.messageHandlers.veloxBridge.postMessage(JSON.stringify(m)); } catch (e) {} };
+const h = (tag, props = {}, ...kids) => { const el = document.createElement(tag);
+  for (const k in props) { if (k === 'class') el.className = props[k]; else if (k.startsWith('on')) el[k] = props[k]; else if (k === 'style') el.style.cssText = props[k]; else el.setAttribute(k, props[k]); }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c)); return el; };
+
+let S = null;           // { config, meta }
+let current = (location.hash || '#general').slice(1);
+let query = '';
+
+const get = path => path.split('/').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), S.config);
+const set = (path, value, quiet) => {
+  // Optimistic local update, then tell the browser (it applies instantly and echoes the state back)
+  const keys = path.split('/').slice(1); let o = S.config;
+  for (let i = 0; i < keys.length - 1; i++) { if (o[keys[i]] == null) o[keys[i]] = {}; o = o[keys[i]]; }
+  o[keys[keys.length - 1]] = value;
+  post({ kind: 'settings-set', path, value });
+  if (!quiet) render();
+};
+function toast(t) { const el = document.getElementById('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1600); }
+const host = s => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+
+// ---------- Controls ----------
+function toggle(path) { const on = !!get(path); return h('button', { class: 'tog' + (on ? ' on' : ''), role: 'switch', 'aria-checked': on, onclick: () => set(path, !get(path)) }); }
+function seg(path, opts) { const v = get(path); return h('div', { class: 'seg' }, opts.map(([val, label]) => h('button', { class: v === val ? 'on' : '', onclick: () => set(path, val) }, label))); }
+let openPop = null;
+function closePop() { if (openPop) { openPop.remove(); openPop = null; } }
+document.addEventListener('click', e => { if (openPop && !e.target.closest('.sel')) closePop(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePop(); });
+function select(path, opts, onPick) {
+  const v = get(path); const cur = opts.find(o => o[0] === v) || opts[0] || ['', '—'];
+  const wrap = h('div', { class: 'sel' });
+  const b = h('button', { onclick: e => { e.stopPropagation(); const was = openPop && openPop.parentNode === wrap; closePop(); if (was) return;
+    const pop = h('div', { class: 'pop' }, opts.map(([val, label, desc]) => h('button', { onclick: ev => { ev.stopPropagation(); closePop(); onPick ? onPick(val) : set(path, val); } },
+      h('span', { class: 't' }, label, desc ? h('span', { class: 'd' }, desc) : null), val === v ? icon('check') : null)));
+    wrap.append(pop); openPop = pop; } }, cur[1], icon('chevron-down'));
+  wrap.append(b); return wrap;
+}
+function stepper(path, min, max) { const v = get(path);
+  return h('div', { class: 'step' }, h('button', { onclick: () => set(path, Math.max(min, v - 1)) }, icon('minus')), h('span', {}, v), h('button', { onclick: () => set(path, Math.min(max, v + 1)) }, icon('plus'))); }
+function text(path, placeholder, wide) {
+  const i = h('input', { class: 'inp' + (wide ? ' wide' : ''), value: get(path) ?? '', placeholder: placeholder || '', spellcheck: 'false' });
+  const save = () => { if (i.value !== (get(path) ?? '')) { set(path, i.value, true); toast('Saved'); } };
+  i.onchange = save; i.onkeydown = e => { if (e.key === 'Enter') i.blur(); }; return i;
+}
+function area(path, placeholder) {
+  const t = h('textarea', { class: 'area', placeholder: placeholder || '', spellcheck: 'false' }); t.value = get(path) ?? '';
+  t.onchange = () => { set(path, t.value, true); toast('Saved'); }; return t;
+}
+function swatches(path) { const v = (get(path) || '').toUpperCase();
+  return h('div', { class: 'sw' }, S.meta.accents.map(a => h('button', { title: a.name, style: `background:${a.hex};color:${a.hex}`, class: v === a.hex.toUpperCase() ? 'on' : '', onclick: () => set(path, a.hex) }))); }
+function strList(path, placeholder, normalize) {
+  const arr = get(path) || []; const box = h('div', { class: 'list' });
+  if (!arr.length) box.append(h('div', { class: 'none' }, 'None yet'));
+  arr.forEach((s, i) => box.append(h('div', { class: 'item' }, h('span', { class: 't' }, s),
+    h('button', { class: 'x', title: 'Remove', onclick: () => set(path, arr.filter((_, j) => j !== i)) }, icon('x')))));
+  const inp = h('input', { class: 'inp wide', placeholder, spellcheck: 'false' });
+  const add = () => { const v = (normalize || (x => x.trim()))(inp.value); if (v && !arr.includes(v)) set(path, [...arr, v]); inp.value = ''; };
+  inp.onkeydown = e => { if (e.key === 'Enter') add(); };
+  box.append(h('div', { class: 'add' }, inp, h('button', { class: 'btn', onclick: add }, icon('plus'), 'Add')));
+  return box;
+}
+function row(label, desc, control, col) { return h('div', { class: 'row' + (col ? ' col' : '') }, label ? h('div', { class: 'txt' }, h('div', { class: 'lbl' }, label), desc ? h('div', { class: 'desc' }, desc) : null) : null, control); }
+
+// ---------- Schema ----------
+const T = (label, path, desc) => ({ label, desc, ctl: () => toggle(path) });
+const SECTIONS = [
+  { id: 'general', title: 'General', icon: 'sliders-horizontal', lead: 'Search and start-up.', groups: [
+    { title: 'Search', rows: [
+      { label: 'Search engine', desc: 'Private engines only — never Google by default', ctl: () => select('/privacy/search_engine', S.meta.engines.map(e => [e.id, e.name])) },
+      { label: 'Custom search URL', desc: 'Put {query} where the search text goes', show: () => get('/privacy/search_engine') === 'custom', ctl: () => text('/privacy/custom_search_template', 'https://example.com/?q={query}') },
+    ]},
+    { title: 'Start', rows: [
+      { label: 'Homepage', desc: 'Opens in new tabs', ctl: () => text('/privacy/homepage_url', 'https://duckduckgo.com/') },
+      T('Restore tabs asleep', '/memory/restore_tabs_hibernated', 'Tabs from last time load only when you open them'),
+      T('Morning brief', '/appearance/morning_brief', 'A calm start page with what’s new, on the first launch of the day (⇧⌘B any time)'),
+    ]},
+  ]},
+  { id: 'appearance', title: 'Appearance', icon: 'palette', lead: 'How Velox looks.', groups: [
+    { title: 'Look', rows: [
+      { label: 'Theme', ctl: () => seg('/appearance/theme', [['light', 'Light'], ['dark', 'Dark'], ['system', 'Auto']]) },
+      { label: 'Accent', ctl: () => swatches('/appearance/accent_hex') },
+      T('Liquid Glass', '/appearance/liquid_glass', 'Frosted window behind the page'),
+      T('Animations', '/appearance/animations', 'Also off when macOS Reduce Motion is on'),
+    ]},
+    { title: 'Layout', rows: [
+      { label: 'Top bar', ctl: () => seg('/appearance/top_bar_density', [['compact', 'Compact'], ['comfortable', 'Regular'], ['minimal', 'Minimal']]) },
+      T('Tabs on the side', '/appearance/side_tabs', 'A slim column on the left instead of the top row'),
+      T('Back and forward buttons', '/appearance/show_nav_buttons', 'Swipe and ⌘[ ⌘] always work'),
+      T('Dock', '/appearance/show_dock', 'AI usage and your web apps on the right'),
+      T('Memory readout', '/appearance/show_ram_badge'),
+      { label: 'Page zoom', ctl: () => select('/appearance/default_zoom', [[0.75, '75%'], [0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.25, '125%'], [1.5, '150%']]) },
+    ]},
+  ]},
+  { id: 'privacy', title: 'Privacy', icon: 'shield', lead: 'Blocking, permissions and history.', groups: [
+    { title: 'Protection', rows: [
+      T('HTTPS only', '/privacy/https_only_mode', 'Upgrade every site to a secure connection'),
+      T('Block ads and trackers', '/privacy/block_trackers', 'About 97,000 rules, compiled once by WebKit'),
+      T('Hide cookie banners', '/privacy/hide_cookie_banners', 'Rejects where possible'),
+    ]},
+    { title: 'Sites with blocking off', rows: [
+      { col: true, ctl: () => strList('/privacy/ad_allowlist', 'Add a site, e.g. example.com', host) },
+    ]},
+    { title: 'Camera and microphone', rows: [
+      { col: true, ctl: () => permissions() },
+    ]},
+    { title: 'History', rows: [
+      { label: 'Clear browsing history', desc: 'Your open tabs stay', ctl: () => h('div', { style: 'display:flex;gap:4px' },
+        ['hour', 'today', 'all'].map(r => h('button', { class: 'btn danger', onclick: () => { post({ kind: 'settings-clear-history', range: r }); toast('History cleared'); } }, { hour: 'Last hour', today: 'Today', all: 'All' }[r]))) },
+    ]},
+  ]},
+  { id: 'performance', title: 'Performance', icon: 'gauge', lead: 'Memory, sleeping tabs and media.', groups: [
+    { title: 'Tabs', rows: [
+      { label: 'Sleep idle tabs after', desc: 'Sleeping tabs use no memory', ctl: () => select('/memory/auto_hibernate_secs', [[60, '1 minute'], [180, '3 minutes'], [600, '10 minutes'], [1800, '30 minutes'], [0, 'Never']]) },
+      { label: 'Awake tabs at most', desc: 'The oldest go to sleep first', ctl: () => stepper('/memory/max_active_webviews', 1, 16) },
+      T('Sleep tabs when memory is low', '/memory/sleep_on_memory_pressure'),
+      { label: 'Close tabs unused for', desc: 'They stay in history', ctl: () => select('/memory/auto_archive_days', [[0, 'Never'], [7, '7 days'], [14, '14 days'], [30, '30 days']]) },
+    ]},
+    { title: 'Media', rows: [
+      T('Block autoplay with sound', '/appearance/block_autoplay'),
+      T('Pause media in background tabs', '/memory/pause_background_media'),
+      T('Mini player when leaving a video', '/memory/auto_pip'),
+    ]},
+  ]},
+  { id: 'focus', title: 'Focus', icon: 'eye-off', lead: 'Calmer versions of busy sites.', groups: [
+    { title: 'Focus mode', rows: [
+      T('Focus mode', '/focus_mods/master_enabled', 'Turns site styles and blocked sites on or off'),
+    ]},
+    { title: 'Blocked while focusing', rows: [
+      { col: true, ctl: () => strList('/focus_mods/blocked_sites', 'Add a site, e.g. reddit.com', host) },
+    ]},
+    { title: 'YouTube', rows: [
+      T('Focus style', '/focus_mods/youtube/enabled'), T('Hide Shorts', '/focus_mods/youtube/hide_shorts'), T('Hide home feed', '/focus_mods/youtube/hide_home_feed'),
+      T('Hide recommendations', '/focus_mods/youtube/hide_recommendations'), T('Hide comments', '/focus_mods/youtube/hide_comments'),
+      T('Hide end cards', '/focus_mods/youtube/hide_end_cards'), T('Hide live chat', '/focus_mods/youtube/hide_live_chat'),
+    ]},
+    { title: 'X', rows: [
+      T('Focus style', '/focus_mods/x/enabled'), T('Hide trending', '/focus_mods/x/hide_trends'), T('Hide who to follow', '/focus_mods/x/hide_who_to_follow'),
+      T('Hide Grok and upsells', '/focus_mods/x/hide_grok_and_upsells'), T('Hide like and view counts', '/focus_mods/x/hide_metrics'), T('Center the timeline', '/focus_mods/x/center_timeline'),
+    ]},
+  ]},
+  { id: 'styles', title: 'Site styles', icon: 'wand-sparkles', lead: 'A different look per site.', groups: [
+    { title: 'Built in', rows: () => S.meta.styles.map(st => ({ label: st.name, desc: st.site, ctl: () => {
+        const cur = (get('/focus_mods/site_choice') || {})[st.site] || st.default;
+        const opts = st.options.map(o => [o.id, o.name, o.description]);
+        const wrap = select('/__none', opts, val => { const m = { ...(get('/focus_mods/site_choice') || {}) }; m[st.site] = val; set('/focus_mods/site_choice', m); });
+        wrap.querySelector('button').firstChild.textContent = (opts.find(o => o[0] === cur) || opts[0])[1];
+        wrap.querySelectorAll('.pop').forEach(p => p.remove());
+        return wrap; } })) },
+    { title: 'Your styles', rows: [ { col: true, ctl: () => customStyles() } ] },
+    { title: 'CSS for every site', rows: [ { col: true, ctl: () => area('/appearance/global_user_css', 'body { … }') } ] },
+  ]},
+  { id: 'assistant', title: 'Assistant', icon: 'sparkles', lead: 'AI tools installed on this Mac.', groups: [
+    { title: 'Assistant', rows: [
+      { label: 'Default assistant', desc: () => S.meta.clis.length ? 'Runs locally through its command-line tool' : 'No AI command-line tools found', ctl: () => select('/ai/preferred_cli', S.meta.clis.length ? S.meta.clis.map(c => [c.id, c.name]) : [['', 'None found']]) },
+      T('Share page text', '/ai/include_page_text', 'Send the current page along with your question'),
+      { label: 'Page text limit', ctl: () => select('/ai/max_context_chars', [[4000, '4,000 characters'], [12000, '12,000 characters'], [24000, '24,000 characters'], [48000, '48,000 characters']]) },
+      { label: 'Time limit', ctl: () => select('/ai/timeout_secs', [[30, '30 seconds'], [90, '90 seconds'], [180, '3 minutes'], [300, '5 minutes']]) },
+    ]},
+  ]},
+  { id: 'spaces', title: 'Spaces', icon: 'layers', lead: 'Projects with their own tabs, logins, dock apps and notes for the AI.', groups: [
+    { title: 'Your spaces', rows: [ { col: true, ctl: () => spacesEditor() } ] },
+  ]},
+  { id: 'dock', title: 'Dock', icon: 'layout-grid', lead: 'Web apps in the dock on the right.', groups: [
+    { title: 'Apps', rows: [ { col: true, ctl: () => dockApps() } ] },
+  ]},
+];
+
+function permissions() {
+  const map = get('/privacy/site_permissions') || {}; const keys = Object.keys(map); const box = h('div', { class: 'list' });
+  if (!keys.length) box.append(h('div', { class: 'none' }, 'No sites yet — you’ll be asked the first time'));
+  keys.forEach(k => { const [site, what] = k.split('|');
+    box.append(h('div', { class: 'item' }, h('span', { class: 't' }, site), h('span', { class: 's' }, (what || '').replace(/^\w/, c => c.toUpperCase()) + ' · ' + (map[k] ? 'Allowed' : 'Blocked')),
+      h('button', { class: 'x', title: 'Forget', onclick: () => { const m = { ...map }; delete m[k]; set('/privacy/site_permissions', m); } }, icon('x')))); });
+  return box;
+}
+function customStyles() {
+  const arr = get('/focus_mods/custom_mods') || []; const box = h('div', { class: 'list' });
+  if (!arr.length) box.append(h('div', { class: 'none' }, 'None yet — ask the assistant to make one, or add CSS below'));
+  arr.forEach((m, i) => box.append(h('div', { class: 'item' }, h('span', { class: 't' }, m.host_pattern), h('span', { class: 's' }, m.name),
+    h('button', { class: 'tog' + (m.enabled ? ' on' : ''), onclick: () => set('/focus_mods/custom_mods', arr.map((x, j) => j === i ? { ...x, enabled: !x.enabled } : x)) }),
+    h('button', { class: 'x', title: 'Remove', onclick: () => set('/focus_mods/custom_mods', arr.filter((_, j) => j !== i)) }, icon('x')))));
+  const site = h('input', { class: 'inp wide', placeholder: 'Site, e.g. reddit.com', spellcheck: 'false' });
+  const css = h('textarea', { class: 'area', placeholder: 'aside, .sidebar { display: none !important }', spellcheck: 'false' });
+  const add = () => { const s = host(site.value); if (!s || !css.value.trim()) return;
+    set('/focus_mods/custom_mods', [...arr, { id: 'u_' + Math.random().toString(36).slice(2, 10), name: 'Style for ' + s, host_pattern: s, enabled: true, css: css.value, js: '' }]); toast('Style added'); };
+  box.append(h('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:10px' }, site, css, h('div', {}, h('button', { class: 'btn', onclick: add }, icon('plus'), 'Add style'))));
+  return box;
+}
+function spacesEditor() {
+  const sp = get('/spaces') || []; const box = h('div', { class: 'list', style: 'gap:28px' });
+  sp.forEach((x, i) => { if (x.id === 'private') return;
+    const active = x.id === S.config.current_space;
+    box.append(h('div', {},
+      h('div', { style: 'display:flex;align-items:center;gap:10px;margin-bottom:8px' }, h('span', { class: 'dot', style: 'width:10px;height:10px;background:' + x.color }),
+        text('/spaces/' + i + '/name', 'Name'), active ? h('span', { class: 's', style: 'color:var(--fg3);font-size:12.5px' }, 'Current') : null),
+      area('/spaces/' + i + '/ai_context', 'Notes for the AI in this space — e.g. “Findelbil: Next.js + Supabase app for car dealers. Answer in Danish, keep it short.”')));
+  });
+  box.append(h('div', { class: 'none' }, 'New space: type “> space Work” in the command bar. Dock apps you add inside a space stay in that space.'));
+  return box;
+}
+function dockApps() {
+  const arr = get('/dock_apps') || []; const box = h('div', { class: 'list' });
+  if (!arr.length) box.append(h('div', { class: 'none' }, 'No apps yet'));
+  const spaceName = id => { const x = (get('/spaces') || []).find(s => s.id === id); return x ? ' · ' + x.name : ''; };
+  arr.forEach((a, i) => box.append(h('div', { class: 'item' }, h('span', { class: 't' }, a.name), h('span', { class: 's' }, host(a.url) + (a.space_id ? spaceName(a.space_id) : '')),
+    h('button', { class: 'x', title: 'Remove', onclick: () => set('/dock_apps', arr.filter((_, j) => j !== i)) }, icon('x')))));
+  const name = h('input', { class: 'inp', placeholder: 'Name', style: 'width:160px' });
+  const url = h('input', { class: 'inp wide', placeholder: 'https://…', spellcheck: 'false' });
+  const add = () => { let u = url.value.trim(); if (!u) return; if (!/^https?:\/\//.test(u)) u = 'https://' + u;
+    set('/dock_apps', [...arr, { id: 'app_' + Math.random().toString(36).slice(2, 10), name: name.value.trim() || host(u), url: u }]); };
+  url.onkeydown = e => { if (e.key === 'Enter') add(); };
+  box.append(h('div', { class: 'add' }, name, url, h('button', { class: 'btn', onclick: add }, icon('plus'), 'Add')));
+  return box;
+}
+
+// ---------- Render ----------
+const rowsOf = g => (typeof g.rows === 'function' ? g.rows() : g.rows).filter(r => !r.show || r.show());
+const val = x => typeof x === 'function' ? x() : x;
+function renderRows(g) { return rowsOf(g).map(r => row(r.label ? val(r.label) : '', val(r.desc), r.ctl(), r.col)); }
+function render() {
+  if (!S) return; closePop();
+  const cats = document.getElementById('cats'); cats.replaceChildren();
+  for (const s of SECTIONS) cats.append(h('button', { class: 'cat' + (!query && s.id === current ? ' on' : ''), onclick: () => { query = ''; document.getElementById('q').value = ''; current = s.id; history.replaceState(null, '', '#' + s.id); render(); document.getElementById('main').scrollTop = 0; } }, icon(s.icon), s.title));
+  const c = document.getElementById('content'); c.replaceChildren();
+  if (query) {
+    const q = query.toLowerCase(); let hits = 0;
+    c.append(h('h2', {}, 'Results'));
+    for (const s of SECTIONS) for (const g of s.groups) {
+      const rows = rowsOf(g).filter(r => [val(r.label), val(r.desc), g.title, s.title].join(' ').toLowerCase().includes(q));
+      if (!rows.length) continue; hits += rows.length;
+      c.append(h('div', { class: 'group' }, h('h3', {}, s.title + ' · ' + g.title), rows.map(r => row(r.label ? val(r.label) : '', val(r.desc), r.ctl(), r.col))));
+    }
+    if (!hits) c.append(h('div', { class: 'empty-search' }, 'No settings match “' + query + '”'));
+    return;
+  }
+  const s = SECTIONS.find(x => x.id === current) || SECTIONS[0];
+  c.append(h('h2', {}, s.title), h('p', { class: 'lead' }, s.lead));
+  for (const g of s.groups) { const rows = renderRows(g); if (rows.length) c.append(h('div', { class: 'group' }, h('h3', {}, g.title), rows)); }
+}
+document.getElementById('q').addEventListener('input', e => { query = e.target.value.trim(); render(); });
+window.addEventListener('hashchange', () => { current = location.hash.slice(1) || 'general'; render(); });
+
+window.veloxSettings = {
+  load(state) {
+    const active = document.activeElement; const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && active.id !== 'q';
+    S = state;
+    document.documentElement.toggleAttribute('data-dark', !!state.meta.dark);
+    document.documentElement.style.setProperty('--accent', state.config.appearance.accent_hex);
+    document.documentElement.style.setProperty('--accent-soft', state.config.appearance.accent_hex + (state.meta.dark ? '33' : '1C'));
+    if (!typing) render();
+  },
+};
+post({ kind: 'settings-ready' });
+</script>
+</body>
+</html>

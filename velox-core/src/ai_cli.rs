@@ -1,0 +1,387 @@
+use crate::config::{AiConfig, CustomAiCli};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredAiCli {
+    pub id: String,
+    pub name: String,
+    pub binary_path: String,
+    pub version: String,
+    pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageContext {
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    pub selection: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCliResponse {
+    pub cli_id: String,
+    pub cli_name: String,
+    pub output: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+    pub exit_code: i32,
+}
+
+struct BuiltinCliSpec {
+    id: &'static str,
+    name: &'static str,
+    binary: &'static str,
+}
+
+const BUILTIN_CLIS: &[BuiltinCliSpec] = &[
+    BuiltinCliSpec {
+        id: "claude",
+        name: "Claude Code",
+        binary: "claude",
+    },
+    BuiltinCliSpec {
+        id: "codex",
+        name: "Codex CLI",
+        binary: "codex",
+    },
+    BuiltinCliSpec {
+        id: "opencode",
+        name: "OpenCode",
+        binary: "opencode",
+    },
+    BuiltinCliSpec {
+        id: "agy",
+        name: "Antigravity CLI",
+        binary: "agy",
+    },
+    BuiltinCliSpec {
+        id: "gemini",
+        name: "Gemini CLI",
+        binary: "gemini",
+    },
+    BuiltinCliSpec {
+        id: "ollama",
+        name: "Ollama",
+        binary: "ollama",
+    },
+    BuiltinCliSpec {
+        id: "llm",
+        name: "LLM CLI",
+        binary: "llm",
+    },
+];
+
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let home = std::env::var("HOME").unwrap_or_default();
+    for fixed in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+    ] {
+        dirs.push(PathBuf::from(fixed));
+    }
+    if !home.is_empty() {
+        dirs.push(PathBuf::from(&home).join(".local/bin"));
+        dirs.push(PathBuf::from(&home).join(".cargo/bin"));
+        dirs.push(PathBuf::from(&home).join(".npm-global/bin"));
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for p in path_var.split(':') {
+            if !p.is_empty() {
+                let pb = PathBuf::from(p);
+                if !dirs.contains(&pb) {
+                    dirs.push(pb);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+pub fn resolve_binary(bin: &str) -> Option<PathBuf> {
+    let p = Path::new(bin);
+    if p.is_absolute() && p.is_file() {
+        return Some(p.to_path_buf());
+    }
+    for dir in search_dirs() {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn quick_version(path: &Path) -> String {
+    Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Auto-discovers all installed AI CLIs on this Mac (plus any user custom CLIs).
+pub fn discover_ai_clis(cfg: &AiConfig) -> Vec<DiscoveredAiCli> {
+    let mut found = Vec::new();
+    for spec in BUILTIN_CLIS {
+        if let Some(path) = resolve_binary(spec.binary) {
+            found.push(DiscoveredAiCli {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                binary_path: path.to_string_lossy().to_string(),
+                version: quick_version(&path),
+                is_custom: false,
+            });
+        }
+    }
+    for custom in &cfg.custom_clis {
+        if let Some(path) = resolve_binary(&custom.binary) {
+            found.push(DiscoveredAiCli {
+                id: custom.id.clone(),
+                name: custom.name.clone(),
+                binary_path: path.to_string_lossy().to_string(),
+                version: quick_version(&path),
+                is_custom: true,
+            });
+        }
+    }
+    found
+}
+
+pub fn build_prompt_with_context(
+    user_prompt: &str,
+    ctx: Option<&PageContext>,
+    max_chars: usize,
+) -> String {
+    let Some(page) = ctx else {
+        return user_prompt.to_string();
+    };
+    let mut prompt = String::new();
+    prompt.push_str("You are assisting inside Velox Browser on macOS. Be concise, accurate, and directly answer the user's request based on the current browser tab.\n\n");
+    prompt.push_str(&format!("Current URL: {}\n", page.url));
+    if !page.title.trim().is_empty() {
+        prompt.push_str(&format!("Page Title: {}\n", page.title));
+    }
+    if !page.selection.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\nSelected Text:\n{}\n",
+            truncate_chars(&page.selection, max_chars / 2)
+        ));
+    }
+    if !page.text.trim().is_empty() {
+        prompt.push_str(&format!(
+            "\nPage Content Excerpt:\n{}\n",
+            truncate_chars(&page.text, max_chars)
+        ));
+    }
+    prompt.push_str(&format!("\nUser Request:\n{}\n", user_prompt));
+    prompt
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars).collect();
+        out.push_str("\n...[truncated]");
+        out
+    }
+}
+
+/// Runs the selected local macOS AI CLI non-interactively with optional page context.
+pub fn run_ai_cli(
+    cli_id: &str,
+    user_prompt: &str,
+    ctx: Option<&PageContext>,
+    cfg: &AiConfig,
+) -> Result<AiCliResponse, String> {
+    run_ai_cli_cancellable(cli_id, user_prompt, ctx, cfg, None)
+}
+
+/// Same as [`run_ai_cli`], but stops (kills the CLI) as soon as `cancel` is set.
+pub fn run_ai_cli_cancellable(
+    cli_id: &str,
+    user_prompt: &str,
+    ctx: Option<&PageContext>,
+    cfg: &AiConfig,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<AiCliResponse, String> {
+    let available = discover_ai_clis(cfg);
+    if available.is_empty() {
+        return Err(
+            "No supported AI CLI found on this Mac (checked claude, codex, opencode, agy, gemini, ollama, llm)."
+                .to_string(),
+        );
+    }
+
+    let chosen = available
+        .iter()
+        .find(|c| c.id == cli_id)
+        .or_else(|| available.iter().find(|c| c.id == cfg.preferred_cli))
+        .unwrap_or(&available[0]);
+
+    let full_prompt = if cfg.include_page_text {
+        build_prompt_with_context(user_prompt, ctx, cfg.max_context_chars)
+    } else {
+        user_prompt.to_string()
+    };
+
+    let custom_spec: Option<&CustomAiCli> = cfg.custom_clis.iter().find(|c| c.id == chosen.id);
+    let mut cmd = Command::new(&chosen.binary_path);
+    let mut write_stdin: Option<String> = None;
+
+    if let Some(custom) = custom_spec {
+        let mut substituted = false;
+        for arg in &custom.args {
+            if arg.contains("{prompt}") {
+                cmd.arg(arg.replace("{prompt}", &full_prompt));
+                substituted = true;
+            } else {
+                cmd.arg(arg);
+            }
+        }
+        if !substituted {
+            write_stdin = Some(full_prompt.clone());
+        }
+    } else {
+        match chosen.id.as_str() {
+            "claude" => {
+                cmd.args(["-p", "--output-format", "text", &full_prompt]);
+            }
+            "codex" => {
+                // `codex exec -` reads prompt cleanly from stdin
+                cmd.args(["exec", "-"]);
+                write_stdin = Some(full_prompt.clone());
+            }
+            "opencode" => {
+                cmd.args(["run", &full_prompt]);
+            }
+            "agy" => {
+                cmd.args(["-p", "--disable-slash-commands", "--output-format", "text", &full_prompt]);
+            }
+            "gemini" => {
+                cmd.args(["-p", &full_prompt]);
+            }
+            "ollama" => {
+                cmd.args(["run", "llama3.2", &full_prompt]);
+            }
+            "llm" => {
+                cmd.arg(&full_prompt);
+            }
+            _ => {
+                cmd.arg(&full_prompt);
+            }
+        }
+    }
+
+    // Ensure standard Homebrew & local bin paths are in PATH for child helpers
+    let extra_path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin";
+    let existing_path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{}:{}", extra_path, existing_path));
+    cmd.stdin(if write_stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let started = Instant::now();
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {}: {}", chosen.binary_path, e))?;
+
+    if let Some(input) = write_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+    }
+
+    let timeout = Duration::from_secs(cfg.timeout_secs.max(10));
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Stopped".to_string());
+                }
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "{} timed out after {}s",
+                        chosen.name,
+                        timeout.as_secs()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Err(e) => return Err(format!("Wait error: {}", e)),
+        }
+    }
+
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    Ok(AiCliResponse {
+        cli_id: chosen.id.clone(),
+        cli_name: chosen.name.clone(),
+        output: if stdout.is_empty() && !stderr.is_empty() {
+            stderr.clone()
+        } else {
+            stdout
+        },
+        stderr,
+        duration_ms: started.elapsed().as_millis() as u64,
+        exit_code: out.status.code().unwrap_or(-1),
+    })
+}
+
+/// Extracts a ```css ... ``` fenced block if an AI response contains generated Focus Mod CSS.
+pub fn extract_css_block(response: &str) -> Option<String> {
+    let lower = response.to_ascii_lowercase();
+    let start_marker = lower.find("```css")?;
+    let after_fence = &response[start_marker + 6..];
+    let end_marker = after_fence.find("```")?;
+    let css = after_fence[..end_marker].trim().to_string();
+    if css.is_empty() {
+        None
+    } else {
+        Some(css)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_installed_macos_clis() {
+        let clis = discover_ai_clis(&AiConfig::default());
+        // On this Mac at least claude/codex/opencode/agy are installed
+        assert!(!clis.is_empty());
+    }
+
+    #[test]
+    fn extracts_css_from_ai_response() {
+        let md = "Here is your mod:\n```css\n.sidebar { display: none !important; }\n```\nDone.";
+        assert_eq!(
+            extract_css_block(md).as_deref(),
+            Some(".sidebar { display: none !important; }")
+        );
+    }
+}

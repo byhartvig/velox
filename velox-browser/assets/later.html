@@ -1,0 +1,66 @@
+<style>
+.top { display: flex; align-items: flex-end; gap: 16px; }
+.top .grow { flex: 1; }
+.find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 10px; background: var(--muted); color: var(--fg3); width: 220px; }
+.find input { all: unset; flex: 1; font-size: 13.5px; color: var(--fg); }
+.find svg { width: 14px; height: 14px; }
+.list { display: flex; flex-direction: column; gap: 4px; }
+.item { display: flex; gap: 14px; align-items: flex-start; padding: 14px 14px 14px 16px; margin: 0 -16px; border-radius: 14px; cursor: pointer; transition: background .12s; }
+.item:hover { background: var(--muted); }
+.item .fav { width: 32px; height: 32px; border-radius: 9px; background: var(--muted2); flex: none; display: flex; align-items: center; justify-content: center; overflow: hidden; margin-top: 2px; }
+.item .fav img { width: 18px; height: 18px; }
+.item .body { flex: 1; min-width: 0; }
+.item .t { font-size: 15px; font-weight: 600; letter-spacing: -.005em; line-height: 1.35; }
+.item .meta { font-size: 12.5px; color: var(--fg3); margin-top: 2px; }
+.item .sum { font-size: 13.5px; color: var(--fg2); margin-top: 6px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.item .sum.ai::before { content: "✦ "; color: var(--accent); }
+.item .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.item:hover .acts { opacity: 1; }
+.item.read { opacity: .55; }
+.item.read:hover { opacity: .85; }
+.fold { margin-top: 36px; color: var(--fg3); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.fold svg { width: 14px; height: 14px; transition: transform .2s; }
+.fold.open svg { transform: rotate(90deg); }
+.empty { text-align: center; padding: 80px 0; color: var(--fg3); }
+.empty .k { display: inline-block; padding: 1px 7px; border-radius: 6px; background: var(--muted2); color: var(--fg2); font-size: 12.5px; font-weight: 600; }
+</style>
+<div class="wrap">
+  <div class="top">
+    <div class="grow"><h1>Read later</h1><p class="sub" id="count"></p></div>
+    <label class="find"><span data-i="search"></span><input id="q" placeholder="Filter" spellcheck="false"></label>
+  </div>
+  <div id="content" class="section"></div>
+</div>
+<script>
+let S = null, showRead = false, filter = '';
+document.getElementById('q').addEventListener('input', e => { filter = e.target.value.trim().toLowerCase(); render(S); });
+function row(it) {
+  const fav = h('div', { class: 'fav' }, h('img', { src: 'https://' + it.host + '/favicon.ico', alt: '', onerror: function () { this.remove(); } }));
+  const sum = it.summary ? h('div', { class: 'sum ai' }, it.summary) : (it.excerpt ? h('div', { class: 'sum' }, it.excerpt) : null);
+  const acts = h('div', { class: 'acts' },
+    h('button', { class: 'ibtn', title: 'Open in new tab', onclick: e => { e.stopPropagation(); post({ kind: 'open', id: it.id, url: it.url, newTab: true }); } }, icon('external-link')),
+    h('button', { class: 'ibtn', title: it.read ? 'Mark unread' : 'Mark read', onclick: e => { e.stopPropagation(); post({ kind: 'later-read', id: it.id, read: !it.read }); } }, icon(it.read ? 'undo-2' : 'check')),
+    h('button', { class: 'ibtn', title: 'Remove', onclick: e => { e.stopPropagation(); post({ kind: 'later-remove', id: it.id }); } }, icon('x')));
+  return h('div', { class: 'item' + (it.read ? ' read' : ''), title: it.url, onclick: () => post({ kind: 'open', id: it.id, url: it.url }) },
+    fav, h('div', { class: 'body' }, h('div', { class: 't' }, it.title || it.url), h('div', { class: 'meta' }, it.host + ' · ' + ago(it.saved_at)), sum), acts);
+}
+function render(st) {
+  if (!st) return; S = st;
+  const match = it => !filter || (it.title + ' ' + it.host + ' ' + it.summary + ' ' + it.excerpt).toLowerCase().includes(filter);
+  const unread = st.items.filter(i => !i.read && match(i)), read = st.items.filter(i => i.read && match(i));
+  const total = st.items.filter(i => !i.read).length;
+  document.getElementById('count').textContent = total ? total + (total === 1 ? ' thing to read' : ' things to read') : 'All caught up';
+  const c = document.getElementById('content'); c.replaceChildren();
+  if (!st.items.length) {
+    c.append(h('div', { class: 'empty' }, h('div', {}, 'Nothing saved yet.'), h('div', { style: 'margin-top:6px' }, 'Press ', h('span', { class: 'k' }, '⌘D'), ' on any page to read it later — the tab closes, the page waits here.')));
+    return;
+  }
+  c.append(h('div', { class: 'list' }, unread.map(row)));
+  if (!unread.length && filter) c.append(h('div', { class: 'none' }, 'Nothing matches “' + filter + '”'));
+  if (read.length) {
+    const f = h('button', { class: 'fold' + (showRead ? ' open' : ''), onclick: () => { showRead = !showRead; render(S); } }, icon('chevron-right'), 'Read · ' + read.length);
+    c.append(f);
+    if (showRead) c.append(h('div', { class: 'list', style: 'margin-top:8px' }, read.map(row)));
+  }
+}
+</script>
