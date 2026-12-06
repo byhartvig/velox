@@ -1,0 +1,170 @@
+<style>
+.wrap { max-width: 820px; }
+.head { display: flex; align-items: center; gap: 16px; }
+.tile { width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; flex: none; }
+.tile svg { width: 24px; height: 24px; }
+.head .grow { flex: 1; min-width: 0; }
+.title { all: unset; display: block; width: 100%; font-size: 26px; font-weight: 650; letter-spacing: -.02em; border-radius: 8px; }
+.title:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--fg3); font-size: 13px; margin-top: 4px; }
+.facts span { display: inline-flex; align-items: center; gap: 5px; }
+.facts svg { width: 13px; height: 13px; }
+.facts .link { font-weight: 500; }
+.switch { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 28px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px; border-radius: 15px; background: var(--muted); color: var(--fg2); font-size: 13px; font-weight: 500; transition: background .12s, color .12s; }
+.chip:hover { background: var(--muted2); color: var(--fg); }
+.chip.on { background: var(--accent-soft); color: var(--fg); }
+.chip svg { width: 14px; height: 14px; }
+.chip .n { font-variant-numeric: tabular-nums; color: var(--fg3); font-size: 12px; }
+.compose { display: flex; gap: 8px; align-items: center; padding: 6px 6px 6px 14px; border-radius: 14px; background: var(--muted); }
+.compose input { all: unset; flex: 1; font-size: 14px; color: var(--fg); }
+.compose input::placeholder { color: var(--fg3); }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border-radius: 9px; font-size: 13px; font-weight: 550; background: var(--muted2); color: var(--fg); transition: filter .12s, opacity .12s; white-space: nowrap; }
+.btn:hover { filter: brightness(.96); }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn[disabled] { opacity: .45; pointer-events: none; }
+.btn svg { width: 14px; height: 14px; }
+.hint { color: var(--fg3); font-size: 13px; margin: 10px 2px 0; line-height: 1.55; }
+.k { display: inline-block; padding: 0 6px; border-radius: 5px; background: var(--muted2); color: var(--fg2); font-size: 12px; font-weight: 600; }
+.tasks { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
+.task { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin: 0 -14px; border-radius: 12px; transition: background .12s; }
+.task:hover { background: var(--muted); }
+.task .body { flex: 1; min-width: 0; cursor: default; }
+.task.has-url .body { cursor: pointer; }
+.task .t { font-size: 14.5px; font-weight: 600; line-height: 1.4; }
+.task .meta { font-size: 12.5px; color: var(--fg3); margin-top: 2px; }
+.task .report { font-size: 13.5px; color: var(--fg2); margin-top: 6px; line-height: 1.5; white-space: pre-wrap; }
+.task .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.task:hover .acts, .task:focus-within .acts { opacity: 1; }
+.pill { flex: none; margin-top: 2px; display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; background: var(--muted2); color: var(--fg2); width: 80px; white-space: nowrap; justify-content: center; }
+.pill.working { background: var(--accent-soft); color: var(--accent); }
+.pill.done { background: rgba(16,185,129,.14); color: #059669; }
+.pill.blocked { background: rgba(249,115,22,.15); color: #EA580C; }
+:root[data-dark] .pill.done { color: #34D399; } :root[data-dark] .pill.blocked { color: #FB923C; }
+.agents { display: flex; flex-wrap: wrap; gap: 8px; }
+details { margin-top: 18px; }
+summary { cursor: pointer; color: var(--fg2); font-size: 13px; font-weight: 550; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
+summary::-webkit-details-marker { display: none; }
+summary svg { width: 14px; height: 14px; transition: transform .2s; }
+details[open] summary svg { transform: rotate(90deg); }
+.cmd { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--muted); }
+.cmd .lab { width: 110px; flex: none; color: var(--fg3); font-size: 12.5px; }
+.cmd code { flex: 1; min-width: 0; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg2); overflow-wrap: anywhere; }
+.rows { display: flex; flex-direction: column; gap: 14px; }
+.row { display: grid; grid-template-columns: 130px 1fr; gap: 14px; align-items: start; }
+.row > label { color: var(--fg2); font-size: 13.5px; padding-top: 7px; }
+.field { display: flex; gap: 8px; }
+.field input, textarea { color: var(--fg); flex: 1; min-width: 0; height: 34px; padding: 0 12px; border-radius: 9px; border: 0; background: var(--muted); font-size: 13.5px; outline: none; }
+textarea { height: auto; min-height: 92px; padding: 9px 12px; line-height: 1.5; resize: vertical; width: 100%; font: inherit; font-size: 13.5px; }
+.field input:focus, textarea:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.links { display: flex; flex-wrap: wrap; gap: 6px; }
+.links .chip { padding-right: 4px; }
+.links .chip .ibtn { width: 22px; height: 22px; border-radius: 11px; }
+.tabs .task { padding: 9px 14px; }
+.tabs .task .t { font-size: 13.5px; font-weight: 500; }
+.tabs img { width: 16px; height: 16px; margin-top: 2px; flex: none; border-radius: 4px; }
+.empty { color: var(--fg3); padding: 18px 0 4px; line-height: 1.6; }
+.note { padding: 40px 0; color: var(--fg3); text-align: center; }
+</style>
+<div class="wrap" id="root"></div>
+<script>
+let S = null;
+const ORDER = { blocked: 0, done: 1, working: 2, open: 3 };
+const LABEL = { open: 'Open', working: 'Working', done: 'Done', blocked: 'Needs you' };
+const host = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch (e) { return u; } };
+const field = (val, ph, onsave, extra) => {
+  const i = h('input', { value: val || '', placeholder: ph, spellcheck: 'false' });
+  i.addEventListener('keydown', e => { if (e.key === 'Enter') i.blur(); });
+  i.addEventListener('change', () => onsave(i.value.trim()));
+  return h('div', { class: 'field' }, i, extra || null);
+};
+function taskRow(t) {
+  const acts = [];
+  if (t.status === 'done' || t.status === 'blocked') acts.push(h('button', { class: 'ibtn', title: 'Send back to agents', onclick: () => post({ kind: 'task-reopen', id: t.id }) }, icon('rotate-ccw')));
+  acts.push(h('button', { class: 'ibtn', title: t.status === 'done' ? 'Looks good — archive' : 'Archive', onclick: () => post({ kind: 'task-archive', id: t.id }) }, icon(t.status === 'done' ? 'check' : 'archive')));
+  const meta = [t.url ? host(t.url) : null, t.agent ? t.agent : null, ago(t.updated_at)].filter(Boolean).join(' · ');
+  return h('div', { class: 'task' + (t.url ? ' has-url' : '') },
+    h('span', { class: 'pill ' + t.status }, LABEL[t.status] || t.status),
+    h('div', { class: 'body', title: t.url || '', onclick: () => t.url && post({ kind: 'open', url: t.url, newTab: true }) },
+      h('div', { class: 't' }, t.title), h('div', { class: 'meta' }, '#' + t.id + ' · ' + meta),
+      t.report ? h('div', { class: 'report' }, t.report) : null),
+    h('div', { class: 'acts' }, acts));
+}
+function render(st) {
+  S = st; const root = document.getElementById('root'); root.replaceChildren();
+  if (st.private) { root.append(h('div', { class: 'note' }, 'Private browsing has no workspace. Nothing here is kept.')); return; }
+  const w = st.workspace;
+  const name = h('input', { class: 'title', value: w.name, spellcheck: 'false', 'aria-label': 'Workspace name' });
+  name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); if (e.key === 'Escape') { name.value = w.name; name.blur(); } });
+  name.addEventListener('change', () => name.value.trim() && post({ kind: 'set', field: 'name', value: name.value.trim() }));
+  const facts = h('div', { class: 'facts' },
+    w.repo ? h('span', { title: w.repo }, icon('folder'), w.repo) : h('span', {}, icon('folder'), 'No repo folder yet'),
+    w.dev_url ? h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: w.dev_url, newTab: true }); } }, icon('monitor'), host(w.dev_url)) : null,
+    (w.links || []).length ? h('span', {}, icon('link'), w.links.length + (w.links.length === 1 ? ' link' : ' links')) : null);
+  const tile = h('div', { class: 'tile', style: 'background:' + w.color + '22;color:' + w.color }, icon(st.icons.includes(w.icon) ? w.icon : 'folder-kanban'));
+  root.append(h('div', { class: 'head' }, tile, h('div', { class: 'grow' }, name, facts)));
+
+  root.append(h('div', { class: 'switch' },
+    st.workspaces.map(o => { const n = o.tasks.done + o.tasks.blocked; return h('button', { class: 'chip' + (o.current ? ' on' : ''), title: o.current ? 'This workspace' : 'Switch to ' + o.name, onclick: () => !o.current && post({ kind: 'switch', id: o.id }) },
+      h('span', { style: 'color:' + o.color, class: 'dot' }, icon(st.icons.includes(o.icon) ? o.icon : 'folder-kanban')), o.name, n ? h('span', { class: 'n' }, n) : null); }),
+    h('button', { class: 'chip', onclick: () => post({ kind: 'new-workspace' }) }, icon('plus'), 'New workspace')));
+
+  // Inbox
+  const inbox = h('div', { class: 'section' }, h('h2', {}, 'Agent inbox'));
+  const add = h('input', { placeholder: 'Hand a task to agents…', spellcheck: 'false' });
+  const send = () => { const v = add.value.trim(); if (v) { post({ kind: 'task-new', title: v }); add.value = ''; } };
+  add.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+  inbox.append(h('div', { class: 'compose' }, add, h('button', { class: 'btn', onclick: send }, icon('plus'), 'Add')));
+  const tasks = st.tasks.slice().sort((a, b) => (ORDER[a.status] - ORDER[b.status]) || (b.updated_at - a.updated_at));
+  if (tasks.length) inbox.append(h('div', { class: 'tasks' }, tasks.map(taskRow)));
+  else inbox.append(h('div', { class: 'empty' }, 'Nothing for agents yet. On any page press ', h('span', { class: 'k' }, '⇧⌘A'),
+    ' to hand it over with a note, or pick an element in the Inspector and send it here. Agents report back in this list.'));
+  root.append(inbox);
+
+  // Agents
+  const ag = h('div', { class: 'section' }, h('h2', {}, 'Agents'));
+  const startable = st.agents.filter(a => a.installed);
+  ag.append(h('div', { class: 'agents' },
+    st.agents.map(a => { const b = h('button', { class: 'btn' + (a.installed && w.repo ? ' primary' : ''),
+      title: !a.installed ? a.name + ' is not installed' : (!w.repo ? 'Set the repo folder first' : 'Opens Terminal in ' + w.repo),
+      onclick: () => post({ kind: 'start-agent', cli: a.id }) }, icon('square-terminal'), 'Start ' + a.name);
+      b.disabled = !a.installed || !w.repo; return b; })));
+  ag.append(h('p', { class: 'hint' }, !w.repo ? 'Set the repo folder below, then start an agent here. ' : (startable.length ? 'Opens Terminal in the repo with Velox connected for this session; the agent works through the inbox. ' : ''),
+    'Agents see this workspace’s notes, repo, dev server, tabs and inbox — and can open, read and screenshot pages.'));
+  const setup = h('details', {}, h('summary', {}, icon('chevron-right'), 'Connect any agent for good (Claude Code, Codex, T3 Code, Cursor…)'));
+  for (const c of st.setup) setup.append(h('div', { class: 'cmd' }, h('span', { class: 'lab' }, c.label), h('code', {}, c.cmd),
+    h('button', { class: 'ibtn', title: 'Copy', onclick: () => post({ kind: 'copy', text: c.cmd }) }, icon('copy'))));
+  ag.append(setup);
+  root.append(ag);
+
+  // Project
+  const pr = h('div', { class: 'section' }, h('h2', {}, 'Project'));
+  const notes = h('textarea', { placeholder: 'Stack, conventions, what “done” means, accounts to use… Agents read this first.', spellcheck: 'false' });
+  notes.value = w.notes || '';
+  notes.addEventListener('change', () => post({ kind: 'set', field: 'notes', value: notes.value }));
+  const lname = h('input', { placeholder: 'Name', style: 'flex:0 0 140px' }), lurl = h('input', { placeholder: 'https://…', spellcheck: 'false' });
+  const addLink = () => { if (lurl.value.trim()) { post({ kind: 'link-add', name: lname.value.trim(), url: lurl.value.trim() }); lname.value = ''; lurl.value = ''; } };
+  lurl.addEventListener('keydown', e => { if (e.key === 'Enter') addLink(); });
+  pr.append(h('div', { class: 'rows' },
+    h('div', { class: 'row' }, h('label', {}, 'Repo folder'), field(w.repo, '~/code/my-app', v => post({ kind: 'set', field: 'repo', value: v }),
+      h('button', { class: 'btn', onclick: () => post({ kind: 'choose-repo' }) }, 'Choose…'))),
+    h('div', { class: 'row' }, h('label', {}, 'Dev server'), field(w.dev_url, 'http://localhost:3000', v => post({ kind: 'set', field: 'dev_url', value: v }),
+      w.dev_url ? h('button', { class: 'btn', onclick: () => post({ kind: 'open', url: w.dev_url, newTab: true }) }, icon('external-link'), 'Open') : null)),
+    h('div', { class: 'row' }, h('label', {}, 'Notes for agents'), notes),
+    h('div', { class: 'row' }, h('label', {}, 'Links'), h('div', {},
+      (w.links || []).length ? h('div', { class: 'links', style: 'margin-bottom:8px' }, w.links.map(l => h('span', { class: 'chip', title: l.url },
+        h('a', { href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: l.url, newTab: true }); } }, l.name),
+        h('button', { class: 'ibtn', title: 'Remove', onclick: () => post({ kind: 'link-remove', url: l.url }) }, icon('x'))))) : null,
+      h('div', { class: 'field' }, lname, lurl, h('button', { class: 'btn', onclick: addLink }, icon('plus'), 'Pin'))))));
+  root.append(pr);
+
+  // Tabs
+  if (st.tabs.length) {
+    const tb = h('div', { class: 'section tabs' }, h('h2', {}, 'Open in this workspace · ' + st.tabs.length));
+    tb.append(h('div', { class: 'tasks' }, st.tabs.map(t => h('div', { class: 'task has-url' },
+      h('img', { src: 'https://' + host(t.url) + '/favicon.ico', alt: '', onerror: function () { this.style.visibility = 'hidden'; } }),
+      h('div', { class: 'body', onclick: () => post({ kind: 'tab', id: t.id }) }, h('div', { class: 't' }, t.title || t.url), h('div', { class: 'meta' }, host(t.url)))))));
+    root.append(tb);
+  }
+}
+</script>

@@ -138,6 +138,7 @@ define_class!(
                         match host.as_str() {
                             "settings" => crate::app::on_settings_message(&wv, &json),
                             "later" | "start" => crate::app::on_page_message(&wv, &host, &json),
+                            "workspace" => crate::app::on_workspace_message(&wv, &json),
                             _ => {}
                         }
                     }

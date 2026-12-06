@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use velox_core::config::CustomFocusMod;
 use velox_core::ipc::{IpcRequest, IpcResponse};
+use velox_core::workspace::{TaskOutcome, WorkspaceRequest};
 
 mod review;
 
@@ -25,6 +26,7 @@ fn main() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    let mut client = String::new();
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else { break };
@@ -50,7 +52,9 @@ fn main() {
         let id = id.unwrap();
 
         let response = match method {
-            "initialize" => json!({
+            "initialize" => {
+                client = params["clientInfo"]["name"].as_str().unwrap_or("").chars().take(64).collect();
+                json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "result": {
@@ -62,9 +66,16 @@ fn main() {
                     "serverInfo": {
                         "name": "velox-mcp",
                         "version": env!("CARGO_PKG_VERSION")
-                    }
+                    },
+                    "instructions": format!(
+                        "Velox is the person's browser, organized into workspaces (one per project). {} \
+                         Workspace tools default to {}.",
+                        velox_core::workspace::AGENT_GUIDE,
+                        default_workspace().map(|w| format!("workspace {w}")).unwrap_or_else(|| "the workspace open in the browser".into())
+                    )
                 }
-            }),
+            })
+            }
             "ping" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -83,7 +94,7 @@ fn main() {
                     .and_then(|n| n.as_str())
                     .unwrap_or_default();
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                let call_result = handle_tool_call(name, args);
+                let call_result = handle_tool_call(name, args, &client);
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -208,9 +219,10 @@ fn launch_browser_if_needed() -> Result<Value, String> {
 
     // Locate sibling `velox-browser` binary next to `velox-mcp`
     let self_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Next to us in target/ ("velox-browser") or inside Velox.app ("Velox")
     let browser_bin: PathBuf = self_exe
         .parent()
-        .map(|p| p.join("velox-browser"))
+        .and_then(|p| ["velox-browser", "Velox"].iter().map(|n| p.join(n)).find(|p| p.is_file()))
         .unwrap_or_else(|| PathBuf::from("velox-browser"));
 
     if !browser_bin.is_file() {
@@ -240,7 +252,100 @@ fn launch_browser_if_needed() -> Result<Value, String> {
     Err("velox-browser spawned but did not respond on IPC socket within 10s".to_string())
 }
 
-fn handle_tool_call(name: &str, args: Value) -> Value {
+/// The workspace an agent started from Velox belongs to (`VELOX_WORKSPACE`).
+fn default_workspace() -> Option<String> {
+    std::env::var(velox_core::workspace::WORKSPACE_ENV).ok().filter(|w| !w.trim().is_empty())
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(String::from)
+}
+
+fn workspace_arg(args: &Value) -> Option<String> {
+    opt_str(args, "workspace").filter(|w| !w.trim().is_empty()).or_else(default_workspace)
+}
+
+fn workspace_request(name: &str, args: &Value, client: &str) -> Option<Result<WorkspaceRequest, String>> {
+    let agent = || opt_str(args, "agent").or_else(|| (!client.is_empty()).then(|| client.to_string()));
+    Some(match name {
+        "list_workspaces" => Ok(WorkspaceRequest::List),
+        "workspace_context" => Ok(WorkspaceRequest::Context { workspace: workspace_arg(args) }),
+        "create_workspace" => req_str(args, "name").map(|name| WorkspaceRequest::Create {
+            name,
+            repo: opt_str(args, "repo"),
+            dev_url: opt_str(args, "dev_url"),
+            notes: opt_str(args, "notes"),
+        }),
+        "update_workspace" => {
+            let add_link = match args.get("add_link") {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|_| "`add_link` must be {name, url}.".to_string()),
+            };
+            add_link.map(|add_link| WorkspaceRequest::Update {
+                workspace: workspace_arg(args),
+                name: opt_str(args, "name"),
+                notes: opt_str(args, "notes"),
+                repo: opt_str(args, "repo"),
+                dev_url: opt_str(args, "dev_url"),
+                add_link,
+                remove_link: opt_str(args, "remove_link"),
+            })
+        }
+        "switch_workspace" => req_str(args, "workspace").map(|workspace| WorkspaceRequest::Switch { workspace }),
+        "task_list" => Ok(WorkspaceRequest::TaskList { workspace: workspace_arg(args), status: opt_str(args, "status") }),
+        "task_create" => req_str(args, "title").map(|title| WorkspaceRequest::TaskCreate {
+            workspace: workspace_arg(args),
+            title,
+            note: opt_str(args, "note"),
+            url: opt_str(args, "url"),
+            context: opt_str(args, "context"),
+        }),
+        "task_claim" => Ok(WorkspaceRequest::TaskClaim {
+            workspace: workspace_arg(args),
+            id: args.get("id").and_then(|v| v.as_i64()),
+            agent: agent(),
+        }),
+        "task_report" => {
+            let id = args.get("id").and_then(|v| v.as_i64()).ok_or_else(|| "Missing integer `id`.".to_string());
+            let outcome = args
+                .get("outcome")
+                .cloned()
+                .ok_or_else(|| "Missing `outcome` (done or blocked).".to_string())
+                .and_then(|v| serde_json::from_value::<TaskOutcome>(v).map_err(|_| "`outcome` must be done or blocked.".to_string()));
+            let summary = req_str(args, "summary");
+            match (id, outcome, summary) {
+                (Ok(id), Ok(outcome), Ok(summary)) => Ok(WorkspaceRequest::TaskReport { id, outcome, summary, agent: agent() }),
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Through the browser when it runs; straight to the config and database when it doesn't,
+/// so agents can read the inbox and report while the browser is closed.
+fn run_workspace(request: WorkspaceRequest) -> Result<Value, String> {
+    if std::os::unix::net::UnixStream::connect(velox_core::ipc_socket_path()).is_ok() {
+        let resp = send_ipc(IpcRequest::Workspace { request })?;
+        return if resp.ok { Ok(resp.data.unwrap_or(json!({}))) } else { Err(resp.error.unwrap_or_else(|| "Unknown browser error".into())) };
+    }
+    let path = velox_core::config_path();
+    let mut cfg = velox_core::config::VeloxConfig::load_or_default(&path);
+    let storage = velox_core::storage::BrowserStorage::open(&velox_core::db_path())?;
+    let out = velox_core::workspace::handle(request, &mut cfg, &storage, None)?;
+    if out.config_changed {
+        cfg.save(&path)?;
+    }
+    Ok(out.data)
+}
+
+fn handle_tool_call(name: &str, args: Value, client: &str) -> Value {
+    if let Some(request) = workspace_request(name, &args, client) {
+        return match request.and_then(run_workspace) {
+            Ok(val) => mcp_ok(val),
+            Err(e) => mcp_err(e),
+        };
+    }
     if name == "launch_browser" {
         return match launch_browser_if_needed() {
             Ok(val) => mcp_ok(val),
@@ -432,6 +537,89 @@ fn mcp_err(msg: String) -> Value {
 }
 
 fn tool_definitions() -> Value {
+    let ws = json!({ "type": "string", "description": "Workspace id or name. Defaults to the agent's workspace, else the one open in the browser." });
+    let mut tools = json!([
+        {
+            "name": "workspace_context",
+            "description": "Start here. The workspace (project) you're working in: notes from the person, repo folder, dev server URL, pinned links, open tabs and the inbox of tasks handed to agents.",
+            "inputSchema": { "type": "object", "properties": { "workspace": ws } }
+        },
+        {
+            "name": "task_claim",
+            "description": "Take the next open task from the workspace inbox (or a specific one by id). Returns the task with its page URL, the person's note and what the browser captured (selection, picked element, page excerpt), or task: null when the inbox is empty.",
+            "inputSchema": { "type": "object", "properties": {
+                "workspace": ws,
+                "id": { "type": "integer" },
+                "agent": { "type": "string", "description": "Your name as the person should see it" }
+            } }
+        },
+        {
+            "name": "task_report",
+            "description": "Finish a task: outcome done (with what you changed) or blocked (with what you need from the person). The report shows in the browser right away.",
+            "inputSchema": { "type": "object", "required": ["id", "outcome", "summary"], "properties": {
+                "id": { "type": "integer" },
+                "outcome": { "type": "string", "enum": ["done", "blocked"] },
+                "summary": { "type": "string", "description": "Short plain text, at most 4000 characters" },
+                "agent": { "type": "string" }
+            } }
+        },
+        {
+            "name": "task_list",
+            "description": "List tasks in a workspace inbox, newest first. status: open, working, done, blocked, archived or all (default: everything but archived).",
+            "inputSchema": { "type": "object", "properties": { "workspace": ws, "status": { "type": "string" } } }
+        },
+        {
+            "name": "task_create",
+            "description": "Add a task to a workspace inbox, e.g. a follow-up you found or work for another agent.",
+            "inputSchema": { "type": "object", "required": ["title"], "properties": {
+                "workspace": ws,
+                "title": { "type": "string" },
+                "note": { "type": "string" },
+                "url": { "type": "string" },
+                "context": { "type": "string" }
+            } }
+        },
+        {
+            "name": "list_workspaces",
+            "description": "List the person's workspaces (projects) with repo, dev server and inbox counts.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "create_workspace",
+            "description": "Create a workspace for a project: its own logins and tabs, notes for agents, repo folder and dev server.",
+            "inputSchema": { "type": "object", "required": ["name"], "properties": {
+                "name": { "type": "string" },
+                "repo": { "type": "string", "description": "Absolute path or ~/…" },
+                "dev_url": { "type": "string" },
+                "notes": { "type": "string" }
+            } }
+        },
+        {
+            "name": "update_workspace",
+            "description": "Change a workspace's name, notes for agents, repo folder or dev server, or add/remove a pinned link.",
+            "inputSchema": { "type": "object", "properties": {
+                "workspace": ws,
+                "name": { "type": "string" },
+                "notes": { "type": "string" },
+                "repo": { "type": "string" },
+                "dev_url": { "type": "string" },
+                "add_link": { "type": "object", "properties": { "name": { "type": "string" }, "url": { "type": "string" } }, "required": ["url"] },
+                "remove_link": { "type": "string", "description": "URL of the link to remove" }
+            } }
+        },
+        {
+            "name": "switch_workspace",
+            "description": "Show a workspace in the browser. Only when the person asks: it changes what they see.",
+            "inputSchema": { "type": "object", "required": ["workspace"], "properties": { "workspace": ws } }
+        }
+    ]);
+    if let (Some(list), Value::Array(rest)) = (tools.as_array_mut(), browser_tool_definitions()) {
+        list.extend(rest);
+    }
+    tools
+}
+
+fn browser_tool_definitions() -> Value {
     json!([
         {
             "name": "launch_browser",

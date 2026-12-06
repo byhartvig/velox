@@ -394,17 +394,17 @@ footer label { color: var(--fg3); font-size: 12.5px; white-space: nowrap; }
       <label for="thread-select">Send to</label>
       <div class="select">
         <select id="thread-select" aria-describedby="threads-hint">
-          <option value="" selected disabled>Choose a T3 chat</option>
+          <option value="" selected disabled>Choose where to send</option>
         </select>
         <svg aria-hidden="true"><use href="#i-chevron"/></svg>
       </div>
       <button id="copy-open" class="primary" type="button" data-action="copy-open" disabled>
-        <svg aria-hidden="true"><use href="#i-copy-out"/></svg>Copy and open
+        <svg aria-hidden="true"><use href="#i-copy-out"/></svg>Send
       </button>
     </div>
-    <p class="st st-loading hint" id="threads-hint" aria-live="polite">Loading T3 chats</p>
-    <p class="st st-empty hint">No T3 chat available yet. Open a chat from the T3 Dock menu to send findings to it.</p>
-    <p class="st st-error hint err">Couldn’t load T3 chats. Open a chat from the T3 Dock menu. <button type="button" class="pill" data-action="reload-threads" style="height:22px;padding:0 6px">Retry</button></p>
+    <p class="st st-loading hint" id="threads-hint" aria-live="polite">Loading destinations</p>
+    <p class="st st-empty hint">Nothing to send to yet. Switch to a workspace to use its agent inbox.</p>
+    <p class="st st-error hint err">Couldn’t load destinations. <button type="button" class="pill" data-action="reload-threads" style="height:22px;padding:0 6px">Retry</button></p>
     <p class="st st-ready"></p>
   </div>
   <p id="send-status" role="status" aria-live="polite"></p>
@@ -1403,7 +1403,7 @@ footer label { color: var(--fg3); font-size: 12.5px; white-space: nowrap; }
       placeholder = document.createElement('option');
       placeholder.value = '';
       placeholder.disabled = true;
-      placeholder.textContent = 'Choose a T3 chat';
+      placeholder.textContent = 'Choose where to send';
       threadSelect.appendChild(placeholder);
 
       for (let i = 0; i < validPins.length; i++) {

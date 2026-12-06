@@ -411,6 +411,7 @@ pub struct VeloxConfig {
     pub privacy: PrivacyConfig,
     pub focus_mods: FocusModsConfig,
     pub ai: AiConfig,
+    pub integrations: IntegrationsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -424,6 +425,30 @@ pub struct SpaceConfig {
     /// Notes the assistant gets with every question in this space (project, stack, tone…)
     #[serde(default)]
     pub ai_context: String,
+    /// Local project folder agents work in (absolute path, may start with `~/`)
+    #[serde(default)]
+    pub repo: String,
+    /// The project's local dev server (e.g. `http://localhost:3000`)
+    #[serde(default)]
+    pub dev_url: String,
+    /// Pinned project resources: docs, dashboards, staging, the issue tracker…
+    #[serde(default)]
+    pub links: Vec<WorkspaceLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkspaceLink {
+    pub name: String,
+    pub url: String,
+}
+
+/// Optional third-party integrations. Off unless the user turns them on.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IntegrationsConfig {
+    /// T3 Code launcher in the dock, pinned T3 threads and "Add to T3 draft" in Review preview.
+    /// Agents use the workspace inbox (velox-mcp) whether or not this is on.
+    pub t3: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -443,6 +468,9 @@ pub fn default_spaces() -> Vec<SpaceConfig> {
         color: "#0066FF".into(),
         icon: "house".into(),
         ai_context: String::new(),
+        repo: String::new(),
+        dev_url: String::new(),
+        links: Vec::new(),
     }]
 }
 
@@ -458,6 +486,7 @@ impl Default for VeloxConfig {
             privacy: PrivacyConfig::default(),
             focus_mods: FocusModsConfig::default(),
             ai: AiConfig::default(),
+            integrations: IntegrationsConfig::default(),
         }
     }
 }

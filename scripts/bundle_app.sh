@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds target/release/Velox.app: browser and review MCP binaries + Info.plist (camera/mic usage strings,
+# Builds target/release/Velox.app: browser, agent MCP (velox-mcp) and review MCP binaries + Info.plist (camera/mic usage strings,
 # http/https handler) + ad/tracker blocklist, ad-hoc signed so macOS shows proper permission prompts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,6 +13,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/velox-browser "$APP/Contents/MacOS/Velox"
 cp target/release/VeloxReviewMCP "$APP/Contents/MacOS/VeloxReviewMCP"
+# Agents connect to Velox (workspaces, inbox, tabs) through this one
+cp target/release/velox-mcp "$APP/Contents/MacOS/velox-mcp"
 cp velox-browser/assets/blocklist.json "$APP/Contents/Resources/" 2>/dev/null || true
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

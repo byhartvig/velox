@@ -152,6 +152,10 @@ pub enum IpcRequest {
     CaptureScreenshot {
         output_path: String,
     },
+    /// Workspaces and the agent inbox (see `velox_core::workspace`).
+    Workspace {
+        request: crate::workspace::WorkspaceRequest,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

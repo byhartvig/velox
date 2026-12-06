@@ -290,9 +290,12 @@ const SECTIONS = [
       { label: 'Page text limit', ctl: () => select('/ai/max_context_chars', [[4000, '4,000 characters'], [12000, '12,000 characters'], [24000, '24,000 characters'], [48000, '48,000 characters']]) },
       { label: 'Time limit', ctl: () => select('/ai/timeout_secs', [[30, '30 seconds'], [90, '90 seconds'], [180, '3 minutes'], [300, '5 minutes']]) },
     ]},
+    { title: 'Integrations', rows: [
+      T('T3 Code', '/integrations/t3', 'The T3 launcher in the dock, pinned T3 threads and Review preview drafts. Agents use the workspace inbox either way'),
+    ]},
   ]},
-  { id: 'spaces', title: 'Spaces', icon: 'layers', lead: 'Projects with their own tabs, logins, dock apps and notes for the AI.', groups: [
-    { title: 'Your spaces', rows: [ { col: true, ctl: () => spacesEditor() } ] },
+  { id: 'spaces', title: 'Workspaces', icon: 'layers', lead: 'One per project: its own tabs, logins, dock apps, notes for agents and an agent inbox. Repo, dev server and links live on the workspace home (⇧⌘E).', groups: [
+    { title: 'Your workspaces', rows: [ { col: true, ctl: () => spacesEditor() } ] },
   ]},
   { id: 'dock', title: 'Dock', icon: 'layout-grid', lead: 'Web apps in the dock on the right.', groups: [
     { title: 'Apps', rows: [ { col: true, ctl: () => dockApps() } ] },
@@ -327,7 +330,7 @@ function spacesEditor() {
     box.append(h('div', {},
       h('div', { style: 'display:flex;align-items:center;gap:10px;margin-bottom:8px' }, h('span', { class: 'dot', style: 'width:10px;height:10px;background:' + x.color }),
         text('/spaces/' + i + '/name', 'Name'), active ? h('span', { class: 's', style: 'color:var(--fg3);font-size:12.5px' }, 'Current') : null),
-      area('/spaces/' + i + '/ai_context', 'Notes for the AI in this space — e.g. “Findelbil: Next.js + Supabase app for car dealers. Answer in Danish, keep it short.”')));
+      area('/spaces/' + i + '/ai_context', 'Notes for agents in this workspace — e.g. “Findelbil: Next.js + Supabase app for car dealers. Answer in Danish, keep it short.”')));
   });
   box.append(h('div', { class: 'none' }, 'New space: type “> space Work” in the command bar. Dock apps you add inside a space stay in that space.'));
   return box;

@@ -48,6 +48,10 @@ impl Default for T3Launcher {
 
 impl BrowserController {
     fn toggle_t3_menu(&mut self) {
+        if !self.config.integrations.t3 {
+            self.open_workspace_home();
+            return;
+        }
         if self.config.current_space == "private" {
             self.show_toast("T3 Code is unavailable in private browsing");
             return;
@@ -415,7 +419,7 @@ impl BrowserController {
         let Some(button) = &self.dock.launcher_button else {
             return;
         };
-        if self.config.current_space == "private" {
+        if self.config.current_space == "private" || !self.config.integrations.t3 {
             unsafe { button.setMenu(None) };
             return;
         }

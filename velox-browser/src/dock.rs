@@ -301,8 +301,9 @@ impl Dock {
             }
             self.anchors.push((it.tag, f));
             if is_launcher {
+                // The slot is T3 Code or the workspace home, depending on Settings
+                b.setAccessibilityLabel(Some(&NSString::from_str(it.title.split(" · ").next().unwrap_or(&it.title))));
                 if self.launcher_button.is_none() {
-                    b.setAccessibilityLabel(Some(&NSString::from_str("T3 Code")));
                     self.content.addSubview(&b);
                     self.launcher_button = Some(b);
                 }

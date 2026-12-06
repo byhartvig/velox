@@ -8,6 +8,7 @@ pub mod memory;
 pub mod review;
 pub mod storage;
 pub mod t3;
+pub mod workspace;
 
 use std::path::PathBuf;
 

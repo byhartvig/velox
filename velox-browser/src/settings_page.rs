@@ -20,12 +20,17 @@ pub fn is_settings_url(url: &str) -> bool {
 
 pub const LATER_URL: &str = "velox://later";
 pub const START_URL: &str = "velox://start";
+pub const WORKSPACE_URL: &str = "velox://workspace";
 
 /// Read later and the start page share one small stylesheet + icon set.
 fn pages_html(host: &str) -> String {
-    let body = if host == "later" { include_str!("../assets/later.html") } else { include_str!("../assets/start.html") };
+    let (title, body) = match host {
+        "later" => ("Read later", include_str!("../assets/later.html")),
+        "workspace" => ("Workspace", include_str!("../assets/workspace.html")),
+        _ => ("Start", include_str!("../assets/start.html")),
+    };
     include_str!("../assets/pages_base.html")
-        .replace("__TITLE__", if host == "later" { "Read later" } else { "Start" })
+        .replace("__TITLE__", title)
         .replace("__BODY__", body)
         .replace("__ICONS__", include_str!("../assets/settings_icons.json"))
 }
@@ -51,7 +56,7 @@ define_class!(
                 let host = url.host().map(|h| h.to_string()).unwrap_or_default();
                 let body = if host == "settings" {
                     page_html()
-                } else if host == "later" || host == "start" {
+                } else if host == "later" || host == "start" || host == "workspace" {
                     pages_html(&host)
                 } else {
                     "<!doctype html><title>Velox</title><body style=\"font:14px -apple-system;color:#8E8E96;padding:48px\">Nothing here.</body>".to_string()

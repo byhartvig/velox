@@ -820,7 +820,7 @@ define_class!(
             let Some(item) = sender else { return };
             let tag = item.tag();
             with_controller(|c| match tag {
-                -1 => c.open_command_bar(None, "> space "),
+                -1 => c.open_command_bar(None, "> workspace "),
                 -2 => c.delete_current_space(),
                 i => {
                     if let Some(id) = c.config.spaces.get(i as usize).map(|s| s.id.clone()) {
@@ -832,7 +832,17 @@ define_class!(
 
         #[unsafe(method(onNewSpace:))]
         fn on_new_space(&self, _s: Option<&NSObject>) {
-            with_controller(|c| c.open_command_bar(None, "> space "));
+            with_controller(|c| c.open_command_bar(None, "> workspace "));
+        }
+
+        #[unsafe(method(onWorkspaceHome:))]
+        fn on_workspace_home(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_workspace_home());
+        }
+
+        #[unsafe(method(onHandToAgent:))]
+        fn on_hand_to_agent(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_command_bar(None, "> agent "));
         }
 
         #[unsafe(method(onSiteStylePick:))]
@@ -4433,6 +4443,12 @@ fn handle_ipc_on_main(req: IpcRequest, reply: mpsc::Sender<IpcResponse>) {
                 let _ = reply.send(IpcResponse::err(format!("Popup not found: {}", popup_id)));
             }
         }
+        IpcRequest::Workspace { request } => {
+            let _ = reply.send(match c.run_workspace_request(request) {
+                Ok(data) => IpcResponse::success(data),
+                Err(e) => IpcResponse::err(e),
+            });
+        }
         IpcRequest::CaptureScreenshot { output_path } => {
             use std::sync::atomic::Ordering;
             if matches!(c.side_kind, SideKind::ReviewPreview | SideKind::T3(_) | SideKind::T3Launcher)
@@ -4581,7 +4597,9 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
     add_menu_item(mtm, &file_menu, "Reopen Closed Tab", sel!(onReopenClosedTab:), "t", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &file_menu, "Print…", sel!(onPrint:), "p", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &file_menu, "New Private Tab", sel!(onPrivateMode:), "n", Some(target_obj), Some(cmd_shift));
-    add_menu_item(mtm, &file_menu, "New Space…", sel!(onNewSpace:), "", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "New Workspace…", sel!(onNewSpace:), "", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "Workspace Home", sel!(onWorkspaceHome:), "e", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &file_menu, "Hand to Agent…", sel!(onHandToAgent:), "a", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &file_menu, "Copy Screenshot of Page", sel!(onScreenshot:), "s", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &edit_menu, "Find…", sel!(onFind:), "f", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &edit_menu, "Find Next", sel!(onFindNext:), "g", Some(target_obj), Some(cmd));
@@ -4840,6 +4858,7 @@ include!("app_features.rs");
 include!("app_t3.rs");
 include!("app_t3_launcher.rs");
 include!("app_review.rs");
+include!("app_workspace.rs");
 
 /// Splits "the auth PR from yesterday" into search words + a start time (unix seconds).
 fn content_query(q: &str) -> (String, Option<i64>) {

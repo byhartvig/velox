@@ -647,27 +647,9 @@ impl BrowserController {
             self.switch_space(&existing);
             return;
         }
-        let used: Vec<String> = self.config.spaces.iter().map(|s| s.color.clone()).collect();
-        let color = GROUP_COLORS
-            .iter()
-            .skip(1)
-            .map(|(_, h)| h.to_string())
-            .find(|h| !used.iter().any(|u| u.eq_ignore_ascii_case(h)))
-            .unwrap_or_else(|| "#8B5CF6".into());
-        let icon = match name.to_lowercase().as_str() {
-            n if n.contains("work") => "briefcase",
-            n if n.contains("school") || n.contains("study") => "graduation-cap",
-            n if n.contains("fun") || n.contains("play") || n.contains("game") => "gamepad-2",
-            _ => "circle",
-        };
         let id = uuid::Uuid::new_v4().to_string().to_uppercase();
-        self.config.spaces.push(velox_core::config::SpaceConfig {
-            id: id.clone(),
-            name: name.to_string(),
-            color,
-            icon: icon.into(),
-            ai_context: String::new(),
-        });
+        let workspace = velox_core::workspace::new_workspace(&self.config, name, id.clone());
+        self.config.spaces.push(workspace);
         let _ = self.config.save(&velox_core::config_path());
         self.switch_space(&id);
     }
@@ -858,12 +840,12 @@ impl BrowserController {
     }
 
     fn refresh_space_button(&self) {
-        let show = self.config.spaces.len() > 1;
-        self.btn_space.setHidden(!show);
+        // Always shown: the workspace is the project you're in
+        self.btn_space.setHidden(false);
         if let Some(sp) = self.config.spaces.iter().find(|s| s.id == self.config.current_space) {
             self.btn_space.setImage(icons::icon(&sp.icon, 15.0).as_deref());
             self.btn_space.setContentTintColor(Some(&group_editor::hex_color(&sp.color, 1.0)));
-            self.btn_space.setToolTip(Some(&NSString::from_str(&format!("Space: {} — click to switch", sp.name))));
+            self.btn_space.setToolTip(Some(&NSString::from_str(&format!("Workspace: {} — click to switch", sp.name))));
         }
     }
 
@@ -879,9 +861,12 @@ impl BrowserController {
             menu.addItem(&item);
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&context_item(mtm, "New space…", Some("plus"), sel!(onSpacePick:), -1, target));
+        if self.config.current_space != "private" {
+            menu.addItem(&context_item(mtm, "Workspace home", Some("folder-kanban"), sel!(onSpacePick:), -3, target));
+        }
+        menu.addItem(&context_item(mtm, "New workspace…", Some("plus"), sel!(onSpacePick:), -1, target));
         if self.config.current_space != "default" {
-            menu.addItem(&context_item(mtm, "Delete this space", Some("trash-2"), sel!(onSpacePick:), -2, target));
+            menu.addItem(&context_item(mtm, "Delete this workspace", Some("trash-2"), sel!(onSpacePick:), -2, target));
         }
         menu
     }
@@ -898,6 +883,7 @@ impl BrowserController {
         }
         self.config.spaces.retain(|s| s.id != id);
         let _ = self.storage.remove_space_t3_pins(&id);
+        let _ = self.storage.remove_workspace_tasks(&id);
         let _ = self.config.save(&velox_core::config_path());
         // Remove that space's cookies & storage from disk
         if let Ok(uuid) = uuid::Uuid::parse_str(&id) {
@@ -990,7 +976,9 @@ impl BrowserController {
             ("Copy link", "cmd:copy-link", "link"),
             ("Share link…", "cmd:share", "share"),
             ("Ask all my tabs", "cmd:ask-tabs", "messages-square"),
-            ("Space notes for the AI", "cmd:space-notes", "notebook-pen"),
+            ("Workspace home", "cmd:workspace", "folder-kanban"),
+            ("Hand this page to an agent", "cmd:agent:", "bot"),
+            ("Workspace notes for agents", "cmd:space-notes", "notebook-pen"),
         ]
         .into_iter()
         .map(|(t, c, i)| (t.to_string(), c.to_string(), i))
@@ -998,6 +986,7 @@ impl BrowserController {
         for sp in &self.config.spaces {
             if sp.id != self.config.current_space {
                 cmds.push((format!("Switch to {}", sp.name), format!("cmd:space-id:{}", sp.id), "layers"));
+                cmds.push((format!("Hand this page to {}", sp.name), format!("cmd:agent-in:{}", sp.id), "bot"));
             }
         }
         let mut out: Vec<Suggestion> = cmds
@@ -1015,11 +1004,25 @@ impl BrowserController {
                 lucide: "app-window",
             });
         }
-        if let Some(name) = q.strip_prefix("space ").map(str::trim).filter(|n| !n.is_empty()) {
+        // Keep the person's casing for notes and names (`q` is lowercased for matching)
+        let raw_after = |prefix: &str| q.starts_with(prefix).then(|| raw.get(prefix.len()..)).flatten();
+        if let Some(note) = raw_after("agent").filter(|rest| rest.is_empty() || rest.starts_with(' ')).map(str::trim) {
+            let ws = velox_core::workspace::resolve(&self.config, None).map(|w| w.name.clone()).unwrap_or_default();
+            out.retain(|s| !s.target.starts_with("cmd:agent"));
+            out.insert(0, Suggestion {
+                title: if note.is_empty() { "Hand this page to an agent — type a note, or press Return".into() } else { format!("Hand to agent: {note}") },
+                detail: format!("Inbox · {ws}"),
+                target: format!("cmd:agent:{note}"),
+                icon: None,
+                lucide: "bot",
+            });
+        }
+        let workspace_name = raw_after("workspace ").or_else(|| raw_after("space "));
+        if let Some(name) = workspace_name.map(str::trim).filter(|n| !n.is_empty()) {
             out.insert(
                 0,
                 Suggestion {
-                    title: format!("Space “{name}”"),
+                    title: format!("Workspace “{name}”"),
                     detail: "Create or switch".into(),
                     target: format!("cmd:space:{name}"),
                     icon: None,
@@ -1028,7 +1031,7 @@ impl BrowserController {
             );
         } else if q.is_empty() || "space".contains(&q) || q.starts_with("sp") {
             out.push(Suggestion {
-                title: "New space… (type “> space Work”)".into(),
+                title: "New workspace… (type “> workspace Client site”)".into(),
                 detail: String::new(),
                 target: "cmd:noop".into(),
                 icon: None,
@@ -1142,7 +1145,22 @@ impl BrowserController {
                 self.set_side_panel(Some(SideKind::Ai));
                 self.ai_drawer.set_scope_all_tabs(true);
             }
-            "space-notes" => self.open_velox_page("velox://settings#spaces"),
+            "space-notes" | "workspace" => self.open_workspace_home(),
+            c if c.starts_with("agent:") => {
+                let note = c.trim_start_matches("agent:").to_string();
+                self.hand_to_agent(&note);
+            }
+            c if c.starts_with("agent-in:") => {
+                // Hand the current page to another workspace's inbox (its cookies stay separate)
+                let id = c.trim_start_matches("agent-in:").to_string();
+                let ws = velox_core::workspace::workspaces(&self.config).find(|s| s.id == id).cloned();
+                if let Some(ws) = ws {
+                    let page = self.active_tab_idx().map(|i| (self.tabs[i].url.clone(), self.tabs[i].title.clone()));
+                    if let Some((url, title)) = page.filter(|(url, _)| url.starts_with("http")) {
+                        self.create_handoff(&ws, "", url, title, String::new());
+                    }
+                }
+            }
             "ai" => self.set_side_panel(Some(SideKind::Ai)),
             "group" => {
                 let name = format!("Group {}", self.groups.len() + 1);
@@ -1520,14 +1538,18 @@ impl BrowserController {
             crate::dock::DockItem { tag: 1, title: "Gemini".into(), icon: "sparkles", image: crate::dock::brand_logo("gemini", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 1), ring: crate::dock::usage_used(self.usage_data.get(1)) },
             crate::dock::DockItem { tag: 2, title: "ChatGPT".into(), icon: "sparkles", image: crate::dock::brand_logo("openai", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 2), ring: crate::dock::usage_used(self.usage_data.get(2)) },
         ];
-        items.push(crate::dock::DockItem {
-            tag: crate::dock::T3_LAUNCHER_TAG,
-            title: "T3 Code".into(),
-            icon: "messages-square",
-            image: None,
-            active: false,
-            ring: None,
-        });
+        if self.config.integrations.t3 {
+            items.push(crate::dock::DockItem {
+                tag: crate::dock::T3_LAUNCHER_TAG,
+                title: "T3 Code".into(),
+                icon: "messages-square",
+                image: None,
+                active: false,
+                ring: None,
+            });
+        } else if self.config.current_space != "private" {
+            items.push(self.workspace_dock_item());
+        }
         // Apps for every space plus the current space's own apps
         let cur = self.config.current_space.clone();
         let mut shown = 1usize;
@@ -1572,7 +1594,11 @@ impl BrowserController {
     fn dock_item_clicked(&mut self, tag: isize) {
         let kind = match tag {
             crate::dock::T3_LAUNCHER_TAG => {
-                self.toggle_t3_menu();
+                if self.config.integrations.t3 {
+                    self.toggle_t3_menu();
+                } else {
+                    self.open_workspace_home();
+                }
                 return;
             }
             -1 => {
@@ -1835,6 +1861,9 @@ impl BrowserController {
                 color: "#52525B".into(),
                 icon: "venetian-mask".into(),
                 ai_context: String::new(),
+                repo: String::new(),
+                dev_url: String::new(),
+                links: Vec::new(),
             });
         }
         self.switch_space("private");
@@ -1928,7 +1957,12 @@ impl BrowserController {
         };
         let blocking_changed = new_cfg.privacy.block_trackers != self.config.privacy.block_trackers
             || new_cfg.privacy.ad_allowlist != self.config.privacy.ad_allowlist;
-        let dock_changed = new_cfg.dock_apps != self.config.dock_apps || new_cfg.appearance.show_dock != self.config.appearance.show_dock;
+        let dock_changed = new_cfg.dock_apps != self.config.dock_apps
+            || new_cfg.appearance.show_dock != self.config.appearance.show_dock
+            || new_cfg.integrations != self.config.integrations;
+        if !new_cfg.integrations.t3 && self.config.integrations.t3 {
+            self.close_t3_menu();
+        }
         let style_changed = new_cfg.focus_mods.site_choice != self.config.focus_mods.site_choice;
         self.config = new_cfg;
         if path == "/ai/preferred_cli" {
@@ -1972,6 +2006,7 @@ impl BrowserController {
         match kind {
             "command" => self.run_command(&arg),
             "space" => self.create_space(&arg),
+            "workspace" => self.open_workspace_home(),
             "open" => {
                 if let Some(url) = q.get("url") {
                     self.open_tab(Some(url.clone()), None, true);
@@ -2733,6 +2768,7 @@ impl BrowserController {
             let js = format!("window.veloxPage && veloxPage.load({})", self.start_state());
             self.run_on_pages(crate::settings_page::START_URL, &js);
         }
+        self.push_workspace_pages();
     }
 
     fn run_on_pages(&self, prefix: &str, js: &str) {

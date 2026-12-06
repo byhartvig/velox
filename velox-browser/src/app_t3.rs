@@ -65,7 +65,7 @@ fn copy_then_open_t3<T>(
 
 impl BrowserController {
     fn t3_pins(&self) -> Vec<velox_core::storage::T3Pin> {
-        if self.config.current_space == "private" {
+        if self.config.current_space == "private" || !self.config.integrations.t3 {
             return Vec::new();
         }
         self.storage
@@ -269,12 +269,17 @@ impl BrowserController {
             .filter(|captured| source.as_ref() == Some(&captured.source))
             .map(|captured| &captured.capture);
         let active = self.active_inspector_t3().map(|(active, _)| active);
-        let pins = active
+        let inbox = self.current_workspace().map(|ws| crate::inspector::Pin {
+            id: "agent".into(),
+            name: format!("Agent inbox · {}", ws.name),
+        });
+        let pins = inbox
             .into_iter()
+            .chain(active.into_iter()
             .map(|active| crate::inspector::Pin {
                 id: active.id.clone(),
                 name: active.target.name().into(),
-            })
+            }))
             .chain(self.t3_pins().into_iter().map(|pin| crate::inspector::Pin {
                 id: pin.id.to_string(),
                 name: pin.name(),
@@ -284,7 +289,8 @@ impl BrowserController {
             &inspector.panel.web_view,
             &crate::inspector::State {
                 pins,
-                selected_pin_id: active.map(|active| active.id.as_str()),
+                // The pinned Review chat when there is one, otherwise the workspace inbox
+                selected_pin_id: active.map(|active| active.id.as_str()).or_else(|| self.current_workspace().map(|_| "agent")),
                 capture,
                 picking: self.inspector.picking.is_some(),
                 security,
@@ -391,7 +397,7 @@ impl BrowserController {
                         source: source.clone(),
                         capture,
                     });
-                    c.inspector.status = "Review the capture, then choose a T3 thread.";
+                    c.inspector.status = "Review the capture, then send it to the agent inbox.";
                 } else {
                     c.inspector.status = "No element was captured.";
                 }
@@ -413,6 +419,12 @@ impl BrowserController {
             return;
         };
         let handoff = pick.capture.handoff();
+        if id == "agent" {
+            let url = pick.source.url.clone();
+            self.inspector_to_inbox(&url, &handoff);
+            self.render_inspector();
+            return;
+        }
         let opened = if let Ok(id) = id.parse() {
             let request = match self.prepare_t3(id) {
                 Ok(request) => request,
