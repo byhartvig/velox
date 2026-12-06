@@ -7,9 +7,10 @@
   let host = null, root = null, layer = null, tray = null, hover = null, card = null, composer = null;
   let raf = 0, href = location.href;
 
+  // [label, pin class, pin glyph (null = its number)]
   const STATUS = {
-    draft: ['Draft', ''], sending: ['Waiting for Send in T3', 'sending'], working: ['T3 is working', 'working'],
-    'needs-you': ['T3 needs you', 'needs'], done: ['Done — check it', 'done'], failed: ['T3 hit a problem', 'failed'],
+    draft: ['Draft', '', null], sending: ['Waiting for Send in T3', 'sent', null], working: ['T3 is working…', 'sent busy', null],
+    'needs-you': ['T3 needs your answer', 'you', '?'], done: ['Done', 'sent', '✓'], failed: ['T3 hit a problem', 'sent', '!'],
   };
   const statusOf = (c) => (c.batch && S.batches[c.batch]) ? S.batches[c.batch].status : 'draft';
 
@@ -27,38 +28,33 @@
 
   const STYLE = `
     :host { all: initial; }
-    * { box-sizing: border-box; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; letter-spacing: -.003em; }
+    * { box-sizing: border-box; font: 13px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
     .layer { position: absolute; left: 0; top: 0; width: 0; height: 0; }
-    .pin { position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 13px 13px 13px 3px; display: flex; align-items: center; justify-content: center;
-      background: var(--accent); color: #fff; font-weight: 700; font-size: 12px; cursor: pointer; pointer-events: auto; box-shadow: 0 2px 8px rgba(0,0,0,.25), 0 0 0 2px #fff; transition: transform .12s; }
-    .pin:hover { transform: scale(1.12); }
-    .pin.sending { background: #64748B; } .pin.working { background: #2563EB; animation: pulse 1.4s infinite; }
-    .pin.needs { background: #EA580C; } .pin.done { background: #059669; } .pin.failed { background: #DC2626; }
-    @keyframes pulse { 50% { box-shadow: 0 2px 8px rgba(0,0,0,.25), 0 0 0 2px #fff, 0 0 0 7px rgba(37,99,235,.25); } }
-    .hover { position: fixed; pointer-events: none; border: 2px solid var(--accent); border-radius: 4px; background: color-mix(in srgb, var(--accent) 10%, transparent); transition: all .06s; }
-    .hover b { position: absolute; left: -2px; top: -22px; padding: 1px 6px; border-radius: 5px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-    .card { position: absolute; width: 300px; padding: 12px; border-radius: 14px; background: var(--bg); color: var(--fg); pointer-events: auto;
-      box-shadow: 0 12px 40px rgba(0,0,0,.22), 0 0 0 1px var(--line); }
-    .card .on { color: var(--fg3); font-size: 11.5px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pin { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+      background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer; pointer-events: auto;
+      box-shadow: 0 0 0 1.5px var(--bg), 0 1px 4px rgba(0,0,0,.18); transition: transform .12s ease-out; }
+    .pin:hover { transform: scale(1.1); }
+    .pin.sent { background: var(--fg); color: var(--bg); }
+    .pin.busy { animation: breathe 1.6s ease-in-out infinite; }
+    .pin.you { background: var(--bg); color: var(--accent); box-shadow: 0 0 0 1.5px var(--accent), 0 1px 4px rgba(0,0,0,.18); }
+    @keyframes breathe { 50% { opacity: .45; } }
+    .hover { position: fixed; pointer-events: none; outline: 1.5px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+    .card { position: absolute; width: 264px; padding: 12px 12px 8px; border-radius: 10px; background: var(--bg); color: var(--fg); pointer-events: auto;
+      box-shadow: 0 0 0 1px var(--line), 0 8px 28px rgba(0,0,0,.14); }
     .card .txt { white-space: pre-wrap; word-wrap: break-word; }
-    .card .st { display: inline-flex; margin-top: 10px; padding: 2px 8px; border-radius: 9px; font-size: 11.5px; font-weight: 600; background: var(--muted); color: var(--fg2); }
-    .card .st.working { color: #2563EB; } .card .st.needs { color: #EA580C; } .card .st.done { color: #059669; } .card .st.failed { color: #DC2626; }
-    .card .rep { margin-top: 8px; padding: 8px 10px; border-radius: 9px; background: var(--muted); color: var(--fg2); font-size: 12.5px; max-height: 160px; overflow: auto; white-space: pre-wrap; }
-    textarea { width: 100%; min-height: 64px; resize: none; border: 0; outline: none; border-radius: 9px; padding: 8px 10px; background: var(--muted); color: var(--fg); }
-    textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
-    .row { display: flex; gap: 6px; justify-content: flex-end; margin-top: 10px; align-items: center; }
-    .row .grow { flex: 1; color: var(--fg3); font-size: 11.5px; }
-    button { all: unset; cursor: pointer; height: 28px; padding: 0 12px; border-radius: 8px; font-weight: 600; font-size: 12.5px; background: var(--muted); color: var(--fg); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-    button:hover { filter: brightness(.95); }
-    button.primary { background: var(--accent); color: #fff; }
-    button[disabled] { opacity: .45; pointer-events: none; }
-    .tray { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 14px;
-      background: var(--bg); color: var(--fg); pointer-events: auto; box-shadow: 0 10px 34px rgba(0,0,0,.22), 0 0 0 1px var(--line); max-width: calc(100vw - 40px); }
-    .tray .msg { color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .tray .msg b { color: var(--fg); }
-    .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); flex: none; }
-    .dot.working { background: #2563EB; animation: blink 1.2s infinite; } .dot.needs { background: #EA580C; } .dot.done { background: #059669; } .dot.failed { background: #DC2626; } .dot.sending { background: #64748B; }
-    @keyframes blink { 50% { opacity: .35; } }
+    .card .meta { color: var(--fg3); font-size: 12px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .card .rep { margin-top: 8px; color: var(--fg2); font-size: 12.5px; max-height: 140px; overflow: auto; white-space: pre-wrap; }
+    textarea { display: block; width: 100%; min-height: 54px; resize: none; border: 0; outline: none; padding: 0; background: transparent; color: var(--fg); }
+    textarea::placeholder { color: var(--fg3); }
+    .row { display: flex; gap: 2px; justify-content: flex-end; margin: 6px -6px 0 0; align-items: center; }
+    .row .grow { flex: 1; color: var(--fg3); font-size: 12px; }
+    button { all: unset; cursor: pointer; height: 26px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--fg2); display: inline-flex; align-items: center; white-space: nowrap; }
+    button:hover { background: var(--muted); color: var(--fg); }
+    button.primary { color: var(--accent); font-weight: 600; }
+    button[disabled] { opacity: .4; pointer-events: none; }
+    .tray { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; height: 36px; padding: 0 6px 0 14px; border-radius: 18px;
+      background: var(--bg); color: var(--fg2); pointer-events: auto; box-shadow: 0 0 0 1px var(--line), 0 6px 24px rgba(0,0,0,.12); max-width: calc(100vw - 32px); }
+    .tray .msg { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 6px; }
   `;
 
   function ensure() {
@@ -76,12 +72,12 @@
   function theme() {
     const d = S.dark;
     host.style.setProperty('--accent', S.accent || '#0066FF');
-    host.style.setProperty('--bg', d ? '#1C1C1E' : '#FFFFFF');
-    host.style.setProperty('--fg', d ? '#F5F5F7' : '#111114');
-    host.style.setProperty('--fg2', d ? '#C7C7CC' : '#3A3A40');
-    host.style.setProperty('--fg3', d ? '#8E8E93' : '#7A7A82');
-    host.style.setProperty('--muted', d ? '#2C2C2E' : '#F1F1F4');
-    host.style.setProperty('--line', d ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)');
+    host.style.setProperty('--bg', d ? '#1F1F23' : '#FFFFFF');
+    host.style.setProperty('--fg', d ? '#F4F4F6' : '#111113');
+    host.style.setProperty('--fg2', d ? '#A1A1AA' : '#63636B');
+    host.style.setProperty('--fg3', d ? '#71717A' : '#8E8E96');
+    host.style.setProperty('--muted', d ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.05)');
+    host.style.setProperty('--line', d ? 'rgba(255,255,255,.09)' : 'rgba(0,0,0,.07)');
   }
 
   // ---- describing an element --------------------------------------------------------
@@ -138,7 +134,7 @@
   function cardAt(x, y, node) {
     closeCard();
     card = node;
-    const w = 300;
+    const w = 264;
     const left = Math.max(scrollX + 10, Math.min(x, scrollX + innerWidth - w - 14));
     card.style.left = left + 'px';
     card.style.top = (y + 16) + 'px';
@@ -147,12 +143,10 @@
 
   function showComment(c, pin) {
     const status = statusOf(c);
-    const [label, cls] = STATUS[status] || STATUS.draft;
     const b = c.batch && S.batches[c.batch];
     const body = el('div', { class: 'card' },
-      el('div', { class: 'on', text: c.label || c.selector }),
       el('div', { class: 'txt', text: c.text }),
-      status !== 'draft' ? el('div', { class: 'st ' + cls, text: label }) : null,
+      el('div', { class: 'meta', text: status === 'draft' ? (c.label || c.selector) : STATUS[status][0] }),
       b && b.report ? el('div', { class: 'rep', text: b.report }) : null);
     const row = el('div', { class: 'row' });
     if (status === 'draft') {
@@ -167,7 +161,7 @@
     }
     if (row.childNodes.length) body.append(row);
     const r = pin.getBoundingClientRect();
-    cardAt(r.left + scrollX - 140, r.top + scrollY, body);
+    cardAt(r.left + scrollX - 120, r.top + scrollY, body);
   }
 
   // ---- writing a comment --------------------------------------------------------------
@@ -175,7 +169,7 @@
     closeCard(); closeComposer();
     const node = existing ? find(existing.selector) : target;
     const r = node ? node.getBoundingClientRect() : { left: innerWidth / 2 - 150, bottom: innerHeight / 3 };
-    const area = el('textarea', { placeholder: 'What should change here?' });
+    const area = el('textarea', { placeholder: 'What should change?' });
     area.value = existing ? existing.text : '';
     const ok = el('button', { class: 'primary' }, existing ? 'Save' : 'Comment');
     const submit = () => {
@@ -194,10 +188,9 @@
     });
     for (const t of ['keyup', 'keypress', 'input']) area.addEventListener(t, (e) => e.stopPropagation());
     ok.addEventListener('click', submit);
-    composer = el('div', { class: 'card' },
-      el('div', { class: 'on', text: existing ? existing.label : labelFor(target) }), area,
-      el('div', { class: 'row' }, el('span', { class: 'grow', text: '↩ to save · ⇧↩ new line' }), el('button', { onclick: closeComposer }, 'Cancel'), ok));
-    const w = 300;
+    composer = el('div', { class: 'card' }, area,
+      el('div', { class: 'row' }, el('span', { class: 'grow', text: existing ? existing.label : labelFor(target) }), ok));
+    const w = 264;
     composer.style.left = Math.max(scrollX + 10, Math.min(r.left + scrollX, scrollX + innerWidth - w - 14)) + 'px';
     composer.style.top = (Math.min(r.bottom, innerHeight - 200) + scrollY + 6) + 'px';
     layer.append(composer);
@@ -211,10 +204,9 @@
     const t = e.target instanceof Element ? e.target : null;
     if (!t || t === document.documentElement || t === document.body) { if (hover) hover.style.display = 'none'; return; }
     if (!root) return;
-    if (!hover) { hover = el('div', { class: 'hover' }, el('b')); root.append(hover); }
+    if (!hover) { hover = el('div', { class: 'hover' }); root.append(hover); }
     const r = t.getBoundingClientRect();
-    Object.assign(hover.style, { display: '', left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 4 + 'px', height: r.height + 4 + 'px' });
-    hover.firstChild.textContent = labelFor(t);
+    Object.assign(hover.style, { display: '', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
   }
   function swallow(e) {
     if (!S.mode || ours(e) || !e.isTrusted) return;
@@ -244,34 +236,32 @@
   setInterval(() => { if (location.href !== href) { href = location.href; send({ kind: 'ready' }); } }, 800);
 
   // ---- the tray -----------------------------------------------------------------------
+  // One line, at most two actions
   function renderTray() {
     if (tray) { tray.remove(); tray = null; }
-    const drafts = S.comments.filter((c) => !c.batch);
+    const drafts = S.comments.filter((c) => !c.batch).length;
     const live = Object.values(S.batches).filter((b) => S.comments.some((c) => c.batch === b.id));
-    if (!S.mode && !drafts.length && !live.length) return;
-    const parts = [];
-    const sendBtn = el('button', { class: 'primary', title: S.t3 ? 'Opens a T3 draft with every comment on this page' : 'Connect T3 in the workspace home first',
-      onclick: () => send({ kind: 'send' }) }, `Send ${drafts.length || ''} to T3`.replace('  ', ' '));
-    sendBtn.disabled = !drafts.length;
-    if (live.length) {
-      const b = live[live.length - 1];
-      const [label, cls] = STATUS[b.status] || STATUS.sending;
-      parts.push(el('span', { class: 'dot ' + cls }), el('span', { class: 'msg' }, el('b', { text: label })));
-      if (b.thread) parts.push(el('button', { onclick: () => send({ kind: 'open-thread', batch: b.id }) }, 'Open in T3'));
-      if (b.status === 'done' || b.status === 'failed') {
-        parts.push(el('button', { onclick: () => send({ kind: 'reopen', batch: b.id }) }, 'Not yet'),
-          el('button', { class: 'primary', onclick: () => send({ kind: 'accept', batch: b.id }) }, 'Looks good'));
-      }
-    }
+    const b = live[live.length - 1];
+    const plural = (n) => `${n} comment${n === 1 ? '' : 's'}`;
+    const sendBtn = () => el('button', { class: 'primary', onclick: () => send({ kind: 'send' }) }, 'Send to T3');
+    let msg = '', acts = [];
     if (S.mode) {
-      parts.push(el('span', { class: 'dot' }), el('span', { class: 'msg' }, el('b', { text: 'Click anything to comment' }),
-        drafts.length ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'}` : ' · Esc to stop'));
-      parts.push(sendBtn, el('button', { onclick: () => send({ kind: 'mode', on: false }) }, 'Done'));
-    } else if (drafts.length) {
-      parts.push(el('span', { class: 'dot' }), el('span', { class: 'msg' }, el('b', { text: `${drafts.length} comment${drafts.length === 1 ? '' : 's'}` }), ' on this page'));
-      parts.push(el('button', { onclick: () => send({ kind: 'mode', on: true }) }, 'Add'), sendBtn);
-    }
-    tray = el('div', { class: 'tray' }, parts);
+      msg = drafts ? `${plural(drafts)} · click to add more` : 'Click anything to comment · Esc to stop';
+      acts = drafts ? [el('button', { onclick: () => send({ kind: 'mode', on: false }) }, 'Done'), sendBtn()] : [];
+    } else if (drafts) {
+      msg = plural(drafts);
+      acts = [el('button', { onclick: () => send({ kind: 'mode', on: true }) }, 'Add'), sendBtn()];
+    } else if (b) {
+      msg = STATUS[b.status] ? STATUS[b.status][0] : '';
+      if (b.status === 'done' || b.status === 'failed') {
+        acts = [el('button', { onclick: () => send({ kind: 'reopen', batch: b.id }) }, 'Not yet'),
+          el('button', { class: 'primary', onclick: () => send({ kind: 'accept', batch: b.id }) }, 'Looks good')];
+      } else if (b.thread) {
+        acts = [el('button', { class: b.status === 'needs-you' ? 'primary' : '', onclick: () => send({ kind: 'open-thread', batch: b.id }) }, 'Open in T3')];
+      }
+    } else return;
+    tray = el('div', { class: 'tray' }, el('span', { class: 'msg', text: msg }), acts);
+    if (!acts.length) tray.style.paddingRight = '14px';
     root.append(tray);
   }
 
@@ -287,8 +277,8 @@
     ensure(); theme();
     for (const p of layer.querySelectorAll('.pin')) p.remove();
     S.comments.forEach((c, i) => {
-      const status = statusOf(c);
-      const pin = el('div', { class: 'pin ' + ((STATUS[status] || STATUS.draft)[1]), title: c.text, 'data-id': String(c.id) }, String(i + 1));
+      const [, cls, glyph] = STATUS[statusOf(c)] || STATUS.draft;
+      const pin = el('div', { class: 'pin ' + cls, title: c.text, 'data-id': String(c.id) }, glyph || String(i + 1));
       pin.addEventListener('click', (e) => { e.stopPropagation(); showComment(c, pin); });
       layer.append(pin);
     });

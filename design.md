@@ -178,13 +178,19 @@ Velox is a browser for working with T3 Code, organised by project. T3 is the one
   - Drafts never sent within 30 minutes go back to the page.
   - Live status needs a local T3 server. With hosted T3 a batch stays at *Waiting for Send*.
   - Polling runs every 5 s only while a batch is live or the workspace home is open.
-- **Agent tabs**: tabs opened through `velox-mcp` are marked with a bot icon in the tab strip and *Agent* on the workspace home.
-- **A workspace is a place**: switching to an empty workspace opens its dev server, else its home.
+- **Agent tabs**: tabs opened through `velox-mcp` show a tertiary bot icon in place of the favicon, with "Opened by a T3 agent" in the tooltip.
+- **A workspace is a place**: switching to an empty workspace opens its dev server, else its home. The workspace button only appears once there are two workspaces.
+- **Visual rules for this feature**:
+  - Same vocabulary as Read later. There are no cards, chips or coloured status dots.
+  - The accent is the only colour: draft pins, the primary text action, and *Needs your answer*.
+  - Sent pins are neutral (inverted text colour). They show ✓ when done and ! on a problem; a working pin breathes.
+  - The page bar is one line with at most two text actions. The hover outline is 1.5px accent with no fill.
 - **Workspace home** (`velox://workspace`, ⇧⌘E):
-  - **In flight**: unsent comment drafts, and each batch with its comments, live status, the agent's report, before/after pictures and actions.
-  - **T3**: a composer (*Open in T3*, ⌘↩), the project's latest threads with live state, and pinned threads.
-  - The tabs open in the workspace, with agent tabs marked.
-  - **Setup**, folded once the T3 project and server are set: repo folder, dev server, T3 project (*Detect*), agent and model, T3 server, notes, links and the `velox-mcp` command for T3's Settings → Tools.
+  - The editable title, a sub line (T3 project · dev server · links) and an *Ask T3…* field.
+  - One list of what's in flight: unsent comments, comment batches, the project's live T3 threads, and pinned threads.
+  - Each list row is an icon, a title and a meta line. The agent's report shows two lines at most. Actions appear on hover. Click a row to open its comments and before/after pictures.
+  - When nothing is in flight, a centred line points to ⇧⌘M.
+  - *Setup* is a fold, open until the T3 project and server are set.
   - Page markup is `assets/workspace.html` on `pages_base.html`. Messages go through `on_workspace_message` (velox: origin only).
 - **T3 agents reach Velox through `velox-mcp`** (bundled in `Velox.app/Contents/MacOS`):
   - Workspace tools: `workspace_context` (start here), `list_workspaces`, `create_workspace`, `update_workspace` and `switch_workspace`. They are followed by the browser tools (`open_tab`, `get_page_content`, `capture_screenshot`, `eval_js`, …).

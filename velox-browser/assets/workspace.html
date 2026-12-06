@@ -1,245 +1,177 @@
 <style>
-.wrap { max-width: 820px; }
-.head { display: flex; align-items: center; gap: 16px; }
-.tile { width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; flex: none; }
-.tile svg { width: 24px; height: 24px; }
-.head .grow { flex: 1; min-width: 0; }
-.title { all: unset; display: block; width: 100%; font-size: 26px; font-weight: 650; letter-spacing: -.02em; border-radius: 8px; }
-.title:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
-.facts { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--fg3); font-size: 13px; margin-top: 4px; }
-.facts span { display: inline-flex; align-items: center; gap: 5px; }
-.facts svg { width: 13px; height: 13px; }
-.facts .link { font-weight: 500; }
-.switch { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 28px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 10px; border-radius: 15px; background: var(--muted); color: var(--fg2); font-size: 13px; font-weight: 500; transition: background .12s, color .12s; }
-.chip:hover { background: var(--muted2); color: var(--fg); }
-.chip.on { background: var(--accent-soft); color: var(--fg); }
-.chip svg { width: 14px; height: 14px; }
-.chip .n { font-variant-numeric: tabular-nums; color: var(--fg3); font-size: 12px; }
-.compose { border-radius: 14px; background: var(--muted); padding: 4px; }
-.compose textarea { background: transparent; min-height: 76px; box-shadow: none !important; padding: 10px 12px; font-size: 14px; }
-.compose textarea::placeholder { color: var(--fg3); }
-.compose .bar { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; }
-.compose .to { flex: 1; min-width: 0; color: var(--fg3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.compose .to b { color: var(--fg2); font-weight: 600; }
-select { color: var(--fg); height: 34px; padding: 0 10px; border-radius: 9px; border: 0; background: var(--muted); font-size: 13.5px; outline: none; flex: 0 0 160px; }
-.sub { color: var(--fg3); font-size: 12.5px; margin-top: 6px; line-height: 1.5; }
-.btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border-radius: 9px; font-size: 13px; font-weight: 550; background: var(--muted2); color: var(--fg); transition: filter .12s, opacity .12s; white-space: nowrap; }
-.btn:hover { filter: brightness(.96); }
-.btn.primary { background: var(--accent); color: #fff; }
-.btn[disabled] { opacity: .45; pointer-events: none; }
-.btn svg { width: 14px; height: 14px; }
-.hint { color: var(--fg3); font-size: 13px; margin: 10px 2px 0; line-height: 1.55; }
-.k { display: inline-block; padding: 0 6px; border-radius: 5px; background: var(--muted2); color: var(--fg2); font-size: 12px; font-weight: 600; }
-.tasks { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
-.task { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; margin: 0 -14px; border-radius: 12px; transition: background .12s; }
-.task:hover { background: var(--muted); }
-.task .body { flex: 1; min-width: 0; cursor: default; }
-.task.has-url .body { cursor: pointer; }
-.task .t { font-size: 14.5px; font-weight: 600; line-height: 1.4; }
-.task .meta { font-size: 12.5px; color: var(--fg3); margin-top: 2px; }
-.task .report { font-size: 13.5px; color: var(--fg2); margin-top: 6px; line-height: 1.5; white-space: pre-wrap; }
-.task .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
-.task:hover .acts, .task:focus-within .acts { opacity: 1; }
-:root[data-dark] details { margin-top: 18px; }
-summary { cursor: pointer; color: var(--fg2); font-size: 13px; font-weight: 550; list-style: none; display: inline-flex; align-items: center; gap: 6px; }
-summary::-webkit-details-marker { display: none; }
-summary svg { width: 14px; height: 14px; transition: transform .2s; }
-details[open] summary svg { transform: rotate(90deg); }
-.cmd { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--muted); }
-.cmd .lab { width: 110px; flex: none; color: var(--fg3); font-size: 12.5px; }
-.cmd code { flex: 1; min-width: 0; font: 12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg2); overflow-wrap: anywhere; }
-.rows { display: flex; flex-direction: column; gap: 14px; }
-.row { display: grid; grid-template-columns: 130px 1fr; gap: 14px; align-items: start; }
-.row > label { color: var(--fg2); font-size: 13.5px; padding-top: 7px; }
-.field { display: flex; gap: 8px; }
-.field input, textarea { color: var(--fg); flex: 1; min-width: 0; height: 34px; padding: 0 12px; border-radius: 9px; border: 0; background: var(--muted); font-size: 13.5px; outline: none; }
-textarea { height: auto; min-height: 92px; padding: 9px 12px; line-height: 1.5; resize: vertical; width: 100%; font: inherit; font-size: 13.5px; }
-.field input:focus, textarea:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
-.links { display: flex; flex-wrap: wrap; gap: 6px; }
-.links .chip { padding-right: 4px; }
-.links .chip .ibtn { width: 22px; height: 22px; border-radius: 11px; }
-.tabs .task { padding: 9px 14px; }
-.tabs .task .t { font-size: 13.5px; font-weight: 500; }
-.tabs img { width: 16px; height: 16px; margin-top: 2px; flex: none; border-radius: 4px; }
-.empty { color: var(--fg3); padding: 18px 0 4px; line-height: 1.6; }
-.note { padding: 40px 0; color: var(--fg3); text-align: center; }
-.work { display: flex; flex-direction: column; gap: 12px; }
-.bcard { border-radius: 16px; background: var(--muted); padding: 14px 16px; }
-.bcard .top { display: flex; align-items: center; gap: 10px; }
-.bcard .top .grow { flex: 1; min-width: 0; }
-.bcard .st { font-weight: 650; font-size: 14px; }
-.bcard .where { color: var(--fg3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bcard ol { margin: 10px 0 0; padding-left: 20px; color: var(--fg2); font-size: 13.5px; line-height: 1.55; }
-.bcard .rep { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); color: var(--fg2); font-size: 13px; line-height: 1.5; white-space: pre-wrap; max-height: 180px; overflow: auto; }
-.bcard .acts2 { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.top { display: flex; align-items: flex-end; gap: 16px; }
+.top .grow { flex: 1; min-width: 0; }
+.name { all: unset; display: block; width: 100%; font-size: 26px; font-weight: 650; letter-spacing: -.02em; border-radius: 6px; }
+.name:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.sub a { color: var(--fg3); } .sub a:hover { color: var(--fg); }
+.ask { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 10px; background: var(--muted); color: var(--fg3); width: 260px; }
+.ask input { all: unset; flex: 1; font-size: 13.5px; color: var(--fg); }
+.ask svg { width: 14px; height: 14px; }
+.list { display: flex; flex-direction: column; gap: 2px; }
+.item { display: flex; gap: 14px; align-items: flex-start; padding: 12px 14px 12px 16px; margin: 0 -16px; border-radius: 14px; cursor: pointer; transition: background .12s; }
+.item:hover { background: var(--muted); }
+.item .ico { width: 32px; height: 32px; border-radius: 9px; background: var(--muted2); color: var(--fg2); flex: none; display: flex; align-items: center; justify-content: center; margin-top: 1px; }
+.item .ico svg { width: 15px; height: 15px; }
+.item .ico.spin svg { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.item .body { flex: 1; min-width: 0; }
+.item .t { font-size: 15px; font-weight: 600; letter-spacing: -.005em; line-height: 1.35; }
+.item .meta { font-size: 12.5px; color: var(--fg3); margin-top: 2px; }
+.item .meta b { font-weight: 500; color: var(--fg2); }
+.item .meta b.you { color: var(--accent); }
+.item .sum { font-size: 13.5px; color: var(--fg2); margin-top: 6px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.item.open .sum { -webkit-line-clamp: unset; }
+.item .more { display: none; }
+.item.open .more { display: block; }
+.item ol { margin: 10px 0 0; padding-left: 18px; color: var(--fg2); font-size: 13.5px; line-height: 1.6; }
 .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
-.shots figure { margin: 0; }
-.shots img { width: 100%; border-radius: 10px; display: block; box-shadow: 0 0 0 1px var(--line, rgba(0,0,0,.06)); background: var(--bg); }
-.shots figcaption { color: var(--fg3); font-size: 11.5px; font-weight: 600; margin-bottom: 5px; text-transform: uppercase; letter-spacing: .04em; }
-.sdot { width: 10px; height: 10px; border-radius: 5px; flex: none; background: var(--fg3); }
-.sdot.working { background: #2563EB; animation: blink 1.2s infinite; } .sdot.needs-you { background: #EA580C; } .sdot.done { background: #059669; } .sdot.failed { background: #DC2626; } .sdot.sending { background: #94A3B8; }
-@keyframes blink { 50% { opacity: .35; } }
-.draft { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 14px; border: 1.5px dashed var(--muted2); }
-.draft .grow { flex: 1; min-width: 0; }
-.draft .t { font-weight: 600; font-size: 14px; }
-.hero { border-radius: 16px; background: var(--muted); padding: 22px; display: flex; gap: 18px; align-items: center; }
-.hero .ic { width: 44px; height: 44px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; flex: none; }
-.hero .ic svg { width: 22px; height: 22px; }
-.hero .grow { flex: 1; }
-.hero .t { font-size: 15px; font-weight: 650; }
-.hero p { margin: 4px 0 0; color: var(--fg2); font-size: 13.5px; line-height: 1.5; }
-.live { color: var(--fg3); font-size: 12.5px; margin: 8px 2px 0; display: flex; align-items: center; gap: 6px; }
-.live svg { width: 13px; height: 13px; }
-.tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; background: var(--muted2); color: var(--fg2); white-space: nowrap; }
-.tag.working { color: #2563EB; } .tag.needs-you { color: #EA580C; } .tag.failed { color: #DC2626; }
-.tag.agent { background: var(--accent-soft); color: var(--accent); gap: 4px; } .tag.agent svg { width: 12px; height: 12px; }
-details.setup { margin-top: 44px; }
-details.setup > summary { font-size: 15px; color: var(--fg); font-weight: 650; }
-details.setup[open] > summary { margin-bottom: 18px; }
-.sub2 { color: var(--fg3); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin: 26px 0 12px; }
+.shots img { width: 100%; border-radius: 8px; display: block; border: 1px solid var(--line); }
+.shots span { display: block; color: var(--fg3); font-size: 12px; margin-bottom: 4px; }
+.item .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.item:hover .acts, .item.open .acts { opacity: 1; }
+.item.quiet { opacity: .55; } .item.quiet:hover { opacity: .85; }
+.fold { margin-top: 36px; color: var(--fg3); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.fold svg { width: 14px; height: 14px; transition: transform .2s; }
+.fold.open svg { transform: rotate(90deg); }
+.empty { text-align: center; padding: 72px 0; color: var(--fg3); line-height: 1.6; }
+.k { display: inline-block; padding: 1px 7px; border-radius: 6px; background: var(--muted2); color: var(--fg2); font-size: 12.5px; font-weight: 600; }
+.rows { display: flex; flex-direction: column; gap: 12px; margin-top: 18px; }
+.row { display: grid; grid-template-columns: 120px 1fr; gap: 14px; align-items: center; }
+.row > label { color: var(--fg2); font-size: 13.5px; }
+.field { display: flex; gap: 6px; min-width: 0; }
+.field input, .field select, textarea { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 0; background: var(--muted); color: var(--fg); font: inherit; font-size: 13.5px; outline: none; }
+.field select { flex: 0 0 150px; }
+textarea { height: auto; min-height: 72px; padding: 8px 10px; line-height: 1.5; resize: vertical; width: 100%; }
+.field input:focus, textarea:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.tbtn { height: 32px; padding: 0 12px; border-radius: 8px; background: var(--muted); color: var(--fg); font-size: 13px; font-weight: 500; display: inline-flex; align-items: center; white-space: nowrap; }
+.tbtn:hover { background: var(--muted2); }
+.hint { color: var(--fg3); font-size: 12.5px; line-height: 1.5; }
+code { font: 12px ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg2); overflow-wrap: anywhere; }
+.note { padding: 80px 0; color: var(--fg3); text-align: center; }
 </style>
 <div class="wrap" id="root"></div>
 <script>
-let S = null;
+let S = null, setupOpen = null;
+const opened = new Set();
 const host = u => { try { return new URL(u).host.replace(/^www\./, ''); } catch (e) { return u; } };
 const where = u => { try { const x = new URL(u); return x.host.replace(/^www\./, '') + (x.pathname === '/' ? '' : x.pathname); } catch (e) { return u; } };
-const field = (val, ph, onsave, extra) => {
+const set = (f, v) => post({ kind: 'set', field: f, value: v });
+const act = (ico, title, onclick) => h('button', { class: 'ibtn', title, onclick: e => { e.stopPropagation(); onclick(); } }, icon(ico));
+const STATUS = {
+  sending: ['send', 'Waiting for Send in T3'], working: ['loader', 'T3 is working'], 'needs-you': ['circle-alert', 'T3 needs your answer'],
+  done: ['check', 'Done'], failed: ['circle-alert', 'T3 hit a problem'],
+};
+const input = (val, ph, onsave) => {
   const i = h('input', { value: val || '', placeholder: ph, spellcheck: 'false' });
   i.addEventListener('keydown', e => { if (e.key === 'Enter') i.blur(); });
   i.addEventListener('change', () => onsave(i.value.trim()));
-  return h('div', { class: 'field' }, i, extra || null);
+  return i;
 };
-const set = (f, v) => post({ kind: 'set', field: f, value: v });
-const ic = n => icon(S.icons.includes(n) ? n : 'folder-kanban');
-const btn = (label, onclick, cls, ico) => h('button', { class: 'btn' + (cls ? ' ' + cls : ''), onclick }, ico ? icon(ico) : null, label);
-const STATE = { working: 'Working', 'needs-you': 'Needs you', failed: 'Problem', idle: 'Idle' };
 
-function batchCard(b) {
-  const card = h('div', { class: 'bcard' },
-    h('div', { class: 'top' }, h('span', { class: 'sdot ' + b.status }),
-      h('div', { class: 'grow' }, h('div', { class: 'st' }, b.label), h('div', { class: 'where', title: b.page }, (b.title ? b.title + ' · ' : '') + where(b.page) + ' · ' + ago(b.updated)))),
-    h('ol', {}, b.comments.map(t => h('li', {}, t))),
-    b.report ? h('div', { class: 'rep' }, b.report) : null);
-  if (b.before || b.after) card.append(h('div', { class: 'shots' },
-    b.before ? h('figure', {}, h('figcaption', {}, 'Before'), h('img', { src: b.before, alt: 'Page before' })) : h('div'),
-    b.after ? h('figure', {}, h('figcaption', {}, 'After'), h('img', { src: b.after, alt: 'Page after' })) : h('div')));
-  const acts = h('div', { class: 'acts2' });
-  if (b.status === 'done' || b.status === 'failed') acts.append(btn('Looks good', () => post({ kind: 'batch-accept', id: b.id }), 'primary', 'check'),
-    btn('Not yet', () => post({ kind: 'batch-reopen', id: b.id }), '', 'rotate-ccw'));
-  if (b.thread || b.status === 'needs-you') acts.append(btn(b.status === 'needs-you' ? 'Answer in T3' : 'Open in T3', () => post({ kind: 'batch-open', id: b.id }), b.status === 'needs-you' ? 'primary' : '', 'external-link'));
-  acts.append(btn('View page', () => post({ kind: 'open', url: b.page, newTab: true })));
-  if (b.status === 'sending') acts.append(btn('Cancel', () => post({ kind: 'batch-reopen', id: b.id })));
-  card.append(acts);
-  return card;
+function batchRow(b) {
+  const [ico, label] = STATUS[b.status] || STATUS.sending;
+  const first = b.comments[0] || 'Comments';
+  const title = b.comments.length > 1 ? first + ' · ' + (b.comments.length - 1) + ' more' : first;
+  const acts = [];
+  if (b.status === 'done' || b.status === 'failed') {
+    acts.push(act('check', 'Looks good', () => post({ kind: 'batch-accept', id: b.id })), act('rotate-ccw', 'Not yet — put the comments back', () => post({ kind: 'batch-reopen', id: b.id })));
+  }
+  if (b.thread) acts.push(act('external-link', 'Open in T3', () => post({ kind: 'batch-open', id: b.id })));
+  if (b.status === 'sending') acts.push(act('x', 'Cancel', () => post({ kind: 'batch-reopen', id: b.id })));
+  const row = h('div', { class: 'item' + (opened.has(b.id) ? ' open' : '') },
+    h('div', { class: 'ico' + (b.status === 'working' ? ' spin' : '') }, icon(ico)),
+    h('div', { class: 'body' },
+      h('div', { class: 't' }, title),
+      h('div', { class: 'meta' }, h('b', { class: b.status === 'needs-you' ? 'you' : '' }, label), ' · ' + where(b.page) + ' · ' + ago(b.updated)),
+      b.report ? h('div', { class: 'sum' }, b.report) : null,
+      h('div', { class: 'more' },
+        b.comments.length > 1 ? h('ol', {}, b.comments.map(t => h('li', {}, t))) : null,
+        b.before || b.after ? h('div', { class: 'shots' },
+          h('div', {}, h('span', {}, 'Before'), b.before ? h('img', { src: b.before, alt: '' }) : null),
+          h('div', {}, h('span', {}, 'After'), b.after ? h('img', { src: b.after, alt: '' }) : null)) : null)),
+    h('div', { class: 'acts' }, acts));
+  row.onclick = () => { opened.has(b.id) ? opened.delete(b.id) : opened.add(b.id); render(S); };
+  return row;
 }
 
 function render(st) {
   S = st; const root = document.getElementById('root'); root.replaceChildren();
   if (st.private) { root.append(h('div', { class: 'note' }, 'Private browsing has no workspace. Nothing here is kept.')); return; }
   const w = st.workspace, t3 = st.t3, work = st.work || { activity: [], drafts: [], threads: [] };
-  const provider = (t3.providers.find(p => p.id === w.t3_provider) || {}).name;
 
-  // Header
-  const name = h('input', { class: 'title', value: w.name, spellcheck: 'false', 'aria-label': 'Workspace name' });
+  // Title, where things live, and a one-line ask
+  const name = h('input', { class: 'name', value: w.name, spellcheck: 'false', 'aria-label': 'Workspace name' });
   name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); if (e.key === 'Escape') { name.value = w.name; name.blur(); } });
   name.addEventListener('change', () => name.value.trim() && set('name', name.value.trim()));
-  const facts = h('div', { class: 'facts' },
-    w.t3_repo ? h('span', { title: 'T3 project' }, icon('bot'), w.t3_repo) : h('span', {}, icon('bot'), 'No T3 project yet'),
-    w.dev_url ? h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: w.dev_url, newTab: true }); } }, icon('monitor'), host(w.dev_url)) : null,
-    (w.links || []).map(l => h('a', { class: 'link', href: '#', title: l.url, onclick: e => { e.preventDefault(); post({ kind: 'open', url: l.url, newTab: true }); } }, icon('link'), l.name)));
-  root.append(h('div', { class: 'head' }, h('div', { class: 'tile', style: 'background:' + w.color + '22;color:' + w.color }, ic(w.icon)), h('div', { class: 'grow' }, name, facts)));
-  root.append(h('div', { class: 'switch' },
-    st.workspaces.map(o => h('button', { class: 'chip' + (o.current ? ' on' : ''), title: o.current ? 'This workspace' : 'Switch to ' + o.name, onclick: () => !o.current && post({ kind: 'switch', id: o.id }) },
-      h('span', { style: 'color:' + o.color }, ic(o.icon)), o.name)),
-    h('button', { class: 'chip', onclick: () => post({ kind: 'new-workspace' }) }, icon('plus'), 'New workspace')));
+  const open = (u) => e => { e.preventDefault(); post({ kind: 'open', url: u, newTab: true }); };
+  const bits = [w.t3_repo || null, w.dev_url ? h('a', { href: '#', onclick: open(w.dev_url) }, host(w.dev_url)) : null,
+    ...(w.links || []).map(l => h('a', { href: '#', title: l.url, onclick: open(l.url) }, l.name))].filter(Boolean);
+  const sub = h('p', { class: 'sub' });
+  bits.forEach((b, i) => { if (i) sub.append(' · '); sub.append(b); });
+  if (!bits.length) sub.append('Set up the project below');
+  const ask = h('input', { placeholder: 'Ask T3…', spellcheck: 'false' });
+  ask.addEventListener('keydown', e => { if (e.key === 'Enter' && ask.value.trim()) { post({ kind: 't3-new', prompt: ask.value.trim() }); ask.value = ''; } });
+  root.append(h('div', { class: 'top' }, h('div', { class: 'grow' }, name, sub),
+    h('label', { class: 'ask', title: 'Opens a new T3 thread with this workspace’s context' }, icon('sparkles'), ask)));
 
-  // In flight: comment batches and drafts
-  const now = h('div', { class: 'section' }, h('h2', {}, 'In flight'));
-  const list = h('div', { class: 'work' });
-  for (const d of work.drafts) list.append(h('div', { class: 'draft' }, h('span', { style: 'color:var(--accent)' }, icon('message-circle')),
-    h('div', { class: 'grow' }, h('div', { class: 't' }, d.count + (d.count === 1 ? ' comment' : ' comments') + ' not sent yet'), h('div', { class: 'where meta', style: 'color:var(--fg3);font-size:12.5px' }, where(d.page))),
-    btn('Open page', () => post({ kind: 'comment', url: d.page }), 'primary')));
-  for (const b of work.activity) list.append(batchCard(b));
-  if (!work.drafts.length && !work.activity.length) {
+  // What's in flight
+  const items = [];
+  for (const d of work.drafts) items.push(h('div', { class: 'item', onclick: () => post({ kind: 'comment', url: d.page }) },
+    h('div', { class: 'ico' }, icon('message-circle')),
+    h('div', { class: 'body' }, h('div', { class: 't' }, d.count + (d.count === 1 ? ' comment' : ' comments') + ' not sent'),
+      h('div', { class: 'meta' }, where(d.page) + ' · open the page to send them'))));
+  for (const b of work.activity) items.push(batchRow(b));
+  for (const t of work.threads) items.push(h('div', { class: 'item' + (t.state === 'idle' ? ' quiet' : ''), onclick: () => post({ kind: 'thread-open', id: t.id }) },
+    h('div', { class: 'ico' + (t.state === 'working' ? ' spin' : '') }, icon(t.state === 'working' ? 'loader' : t.state === 'needs-you' ? 'circle-alert' : 'bot')),
+    h('div', { class: 'body' }, h('div', { class: 't' }, t.title),
+      h('div', { class: 'meta' }, t.state === 'needs-you' ? h('b', { class: 'you' }, 'Needs your answer') : t.state === 'working' ? h('b', {}, 'Working') : 'T3 thread',
+        t.message ? ' · ' + t.message.slice(0, 120) : ''))));
+  for (const p of t3.pins) items.push(h('div', { class: 'item quiet', onclick: () => post({ kind: 't3-pin', id: p.id }) },
+    h('div', { class: 'ico' }, icon('square-terminal')),
+    h('div', { class: 'body' }, h('div', { class: 't' }, p.name), h('div', { class: 'meta' }, 'Pinned thread')),
+    h('div', { class: 'acts' }, act('x', 'Unpin', () => post({ kind: 't3-unpin', id: p.id })))));
+  const list = h('div', { class: 'section' });
+  if (items.length) list.append(h('div', { class: 'list' }, items));
+  else {
     const target = w.dev_url || (st.tabs[0] && st.tabs[0].url);
-    list.append(h('div', { class: 'hero' }, h('div', { class: 'ic' }, icon('mouse-pointer-click')),
-      h('div', { class: 'grow' }, h('div', { class: 't' }, 'Point at what’s wrong'),
-        h('p', {}, 'Press ', h('span', { class: 'k' }, '⇧⌘M'), ' on any page, click an element and say what should change. Send the comments to T3 and follow the work here — Velox reloads the page when it’s done.')),
-      target ? btn('Comment on ' + host(target), () => post({ kind: 'comment', url: target }), 'primary') : null));
+    list.append(h('div', { class: 'empty' }, 'Nothing in flight.', h('br'), 'Press ', h('span', { class: 'k' }, '⇧⌘M'), ' on a page, click what’s wrong and send it to T3.',
+      target ? h('div', { style: 'margin-top:14px' }, h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'comment', url: target }); } }, 'Comment on ' + host(target))) : null));
   }
-  now.append(list);
-  if (work.problem && (work.activity.length || t3.origin)) now.append(h('div', { class: 'live' }, icon('circle-alert'), 'Live status: ' + work.problem));
-  root.append(now);
+  if (work.problem && t3.origin && (work.activity.length || work.drafts.length)) list.append(h('p', { class: 'hint', style: 'margin-top:12px' }, 'Live status: ' + work.problem));
+  root.append(list);
 
-  // T3
-  const t = h('div', { class: 'section' }, h('h2', {}, 'T3'));
-  const prompt = h('textarea', { placeholder: 'Ask T3 anything about this project…', spellcheck: 'false' });
-  const go = h('button', { class: 'btn primary', title: 'Opens a draft in T3 — press Send there' }, icon('rocket'), 'Open in T3');
-  const sync = () => { go.disabled = !prompt.value.trim(); }; sync();
-  const send = () => { const v = prompt.value.trim(); if (v) { post({ kind: 't3-new', prompt: v }); prompt.value = ''; sync(); } };
-  prompt.addEventListener('input', sync);
-  prompt.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } });
-  go.onclick = send;
-  t.append(h('div', { class: 'compose' }, prompt, h('div', { class: 'bar' },
-    h('span', { class: 'to' }, 'New thread in ', h('b', {}, w.t3_repo || 'T3’s current project'), ' · ', h('b', {}, provider ? provider + (w.t3_model ? ' ' + w.t3_model : '') : 'T3’s default agent')), go)));
-  const rows = [];
-  for (const th of work.threads) rows.push(h('div', { class: 'task has-url' }, h('span', { class: 'sdot ' + th.state, style: 'margin-top:6px' }),
-    h('div', { class: 'body', onclick: () => post({ kind: 'thread-open', id: th.id }) }, h('div', { class: 't' }, th.title), th.message ? h('div', { class: 'meta', style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, th.message) : null),
-    th.state !== 'idle' ? h('span', { class: 'tag ' + th.state }, STATE[th.state]) : null));
-  for (const p of t3.pins) rows.push(h('div', { class: 'task has-url' }, h('span', { style: 'margin-top:2px;color:var(--fg3)' }, icon('square-terminal')),
-    h('div', { class: 'body', onclick: () => post({ kind: 't3-pin', id: p.id }) }, h('div', { class: 't' }, p.name), h('div', { class: 'meta' }, 'Pinned · follow-ups from Velox land here')),
-    h('div', { class: 'acts' }, h('button', { class: 'ibtn', title: 'Unpin', onclick: () => post({ kind: 't3-unpin', id: p.id }) }, icon('x')))));
-  if (rows.length) t.append(h('div', { class: 'tasks', style: 'margin-top:14px' }, rows));
-  root.append(t);
-
-  // Tabs
-  if (st.tabs.length) {
-    const tb = h('div', { class: 'section tabs' }, h('h2', {}, 'Open in this workspace · ' + st.tabs.length));
-    tb.append(h('div', { class: 'tasks' }, st.tabs.map(x => h('div', { class: 'task has-url' },
-      h('img', { src: 'https://' + host(x.url) + '/favicon.ico', alt: '', onerror: function () { this.style.visibility = 'hidden'; } }),
-      h('div', { class: 'body', onclick: () => post({ kind: 'tab', id: x.id }) }, h('div', { class: 't' }, x.title || x.url), h('div', { class: 'meta' }, host(x.url))),
-      x.agent ? h('span', { class: 'tag agent', title: 'Opened by a T3 agent' }, icon('bot'), 'Agent') : null))));
-    root.append(tb);
-  }
-
-  // Setup, folded once it's done
-  const setup = h('details', { class: 'setup section' }, h('summary', {}, icon('chevron-right'), 'Setup'));
-  if (!w.t3_repo || !t3.origin) setup.open = true;
+  // Setup, folded once T3 knows the project
+  if (setupOpen === null) setupOpen = !w.t3_repo || !t3.origin;
+  const fold = h('button', { class: 'fold' + (setupOpen ? ' open' : ''), onclick: () => { setupOpen = !setupOpen; render(S); } }, icon('chevron-right'), 'Setup');
+  root.append(fold);
+  if (!setupOpen) return;
   const agent = h('select', { 'aria-label': 'Agent' }, h('option', { value: '' }, 'T3 default'), t3.providers.map(p => h('option', { value: p.id }, p.name)));
   agent.value = w.t3_provider || '';
   agent.addEventListener('change', () => set('t3_provider', agent.value));
-  const model = h('input', { value: w.t3_model || '', placeholder: w.t3_provider ? 'Model (optional), e.g. opus' : 'Pick an agent first', spellcheck: 'false' });
+  const model = input(w.t3_model, w.t3_provider ? 'Model (optional)' : 'Default model', v => set('t3_model', v));
   model.disabled = !w.t3_provider;
-  model.addEventListener('keydown', e => { if (e.key === 'Enter') model.blur(); });
-  model.addEventListener('change', () => set('t3_model', model.value.trim()));
-  const notes = h('textarea', { placeholder: 'Stack, conventions, what “done” means, accounts to use… Added to every T3 draft from this workspace.', spellcheck: 'false' });
+  const notes = h('textarea', { placeholder: 'Stack, conventions, what “done” means… Added to every T3 thread from here.', spellcheck: 'false' });
   notes.value = w.notes || '';
   notes.addEventListener('change', () => set('notes', notes.value));
-  const lname = h('input', { placeholder: 'Name', style: 'flex:0 0 140px' }), lurl = h('input', { placeholder: 'https://…', spellcheck: 'false' });
+  const lname = h('input', { placeholder: 'Name', style: 'flex:0 0 120px' }), lurl = h('input', { placeholder: 'Pin a link: https://…', spellcheck: 'false' });
   const addLink = () => { if (lurl.value.trim()) { post({ kind: 'link-add', name: lname.value.trim(), url: lurl.value.trim() }); lname.value = ''; lurl.value = ''; } };
   lurl.addEventListener('keydown', e => { if (e.key === 'Enter') addLink(); });
-  setup.append(h('div', { class: 'rows' },
-    h('div', { class: 'row' }, h('label', {}, 'Repo folder'), field(w.repo, '~/code/my-app', v => set('repo', v), btn('Choose…', () => post({ kind: 'choose-repo' })))),
-    h('div', { class: 'row' }, h('label', {}, 'Dev server'), field(w.dev_url, 'http://localhost:3000', v => set('dev_url', v))),
-    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', {},
-      field(w.t3_repo, 'owner/repo', v => set('t3_repo', v), h('button', { class: 'btn', title: 'Read it from the repo folder’s git remote', onclick: () => post({ kind: 't3-detect' }) }, 'Detect')),
-      h('div', { class: 'sub' }, 'New threads open in this T3 project. Detected from the repo folder.'))),
-    h('div', { class: 'row' }, h('label', {}, 'Agent & model'), h('div', { class: 'field' }, agent, model)),
-    h('div', { class: 'row' }, h('label', {}, 'T3 server'), h('div', {},
-      h('div', { class: 'field' }, h('input', { value: t3.origin || '', placeholder: 'Not connected', readonly: '', tabindex: '-1' }),
-        btn(t3.origin ? 'Change…' : 'Connect…', () => post({ kind: 't3-connect' })),
-        t3.origin ? btn('Open T3', () => post({ kind: 't3-open' }), '', 'external-link') : null),
-      h('div', { class: 'sub' }, t3.origin && !t3.local ? 'Remote T3: drafts open in your browser, and live status isn’t available.' : 'A local T3 server gives live status on every comment.'))),
-    h('div', { class: 'row' }, h('label', {}, 'Notes'), notes),
+  const tb = (label, onclick) => h('button', { class: 'tbtn', onclick }, label);
+  root.append(h('div', { class: 'rows' },
+    h('div', { class: 'row' }, h('label', {}, 'Repo folder'), h('div', { class: 'field' }, input(w.repo, '~/code/my-app', v => set('repo', v)), tb('Choose…', () => post({ kind: 'choose-repo' })))),
+    h('div', { class: 'row' }, h('label', {}, 'Dev server'), h('div', { class: 'field' }, input(w.dev_url, 'http://localhost:3000', v => set('dev_url', v)))),
+    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', { class: 'field' }, input(w.t3_repo, 'owner/repo', v => set('t3_repo', v)), tb('Detect', () => post({ kind: 't3-detect' })))),
+    h('div', { class: 'row' }, h('label', {}, 'Agent'), h('div', { class: 'field' }, agent, model)),
+    h('div', { class: 'row' }, h('label', {}, 'T3 server'), h('div', { class: 'field' },
+      h('input', { value: t3.origin || '', placeholder: 'Not connected', readonly: '', tabindex: '-1' }),
+      tb(t3.origin ? 'Change…' : 'Connect…', () => post({ kind: 't3-connect' })))),
+    h('div', { class: 'row', style: 'align-items:start' }, h('label', { style: 'padding-top:6px' }, 'Notes'), notes),
     h('div', { class: 'row' }, h('label', {}, 'Links'), h('div', {},
-      (w.links || []).length ? h('div', { class: 'links', style: 'margin-bottom:8px' }, w.links.map(l => h('span', { class: 'chip', title: l.url },
-        h('a', { href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: l.url, newTab: true }); } }, l.name),
-        h('button', { class: 'ibtn', title: 'Remove', onclick: () => post({ kind: 'link-remove', url: l.url }) }, icon('x'))))) : null,
-      h('div', { class: 'field' }, lname, lurl, btn('Pin', addLink, '', 'plus')))),
-    h('div', { class: 'row' }, h('label', {}, 'Browser tools'), h('div', {},
-      h('div', { class: 'sub', style: 'margin:7px 0 0' }, 'Let T3 agents open, read and screenshot pages: in T3, Settings → Tools → Add server, name it ', h('span', { class: 'k' }, 'velox'), ', with this command.'),
-      h('div', { class: 'cmd' }, h('code', {}, t3.mcp), h('button', { class: 'ibtn', title: 'Copy', onclick: () => post({ kind: 'copy', text: t3.mcp }) }, icon('copy')))))));
-  root.append(setup);
+      (w.links || []).length ? h('p', { class: 'hint', style: 'margin:0 0 6px' }, w.links.map(l => h('span', { style: 'margin-right:12px' }, l.name, ' ',
+        h('a', { href: '#', title: 'Remove', style: 'color:var(--fg3)', onclick: e => { e.preventDefault(); post({ kind: 'link-remove', url: l.url }); } }, '×')))) : null,
+      h('div', { class: 'field' }, lname, lurl))),
+    h('div', { class: 'row', style: 'align-items:start' }, h('label', {}, 'Browser tools'), h('div', {},
+      h('div', { class: 'hint' }, 'To let T3 agents open and read pages, add a server in T3 → Settings → Tools named velox with this command:'),
+      h('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:4px' }, h('code', {}, t3.mcp), act('copy', 'Copy', () => post({ kind: 'copy', text: t3.mcp })))))));
 }
 </script>

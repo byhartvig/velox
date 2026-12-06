@@ -843,8 +843,8 @@ impl BrowserController {
     }
 
     fn refresh_space_button(&self) {
-        // Always shown: the workspace is the project you're in
-        self.btn_space.setHidden(false);
+        let show = self.config.spaces.len() > 1;
+        self.btn_space.setHidden(!show);
         if let Some(sp) = self.config.spaces.iter().find(|s| s.id == self.config.current_space) {
             self.btn_space.setImage(icons::icon(&sp.icon, 15.0).as_deref());
             self.btn_space.setContentTintColor(Some(&group_editor::hex_color(&sp.color, 1.0)));
@@ -2288,7 +2288,7 @@ impl BrowserController {
             match self.favicons.get(&host_of(&t.url)) {
                 _ if t.agent => {
                     b.setImage(icons::icon("bot", 14.0).as_deref());
-                    b.setContentTintColor(Some(&self.palette.accent));
+                    b.setContentTintColor(Some(&self.palette.text_tertiary));
                 }
                 Some(img) => b.setImage(Some(img)),
                 None => {

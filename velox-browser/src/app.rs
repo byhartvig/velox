@@ -2890,7 +2890,7 @@ impl BrowserController {
                     match self.favicons.get(&host) {
                         _ if tab.agent => {
                             title_btn.setImage(icons::icon("bot", 14.0).as_deref());
-                            title_btn.setContentTintColor(Some(&self.palette.accent));
+                            title_btn.setContentTintColor(Some(&self.palette.text_tertiary));
                         }
                         Some(img) => title_btn.setImage(Some(img)),
                         None => {
