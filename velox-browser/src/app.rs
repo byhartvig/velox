@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSButton, NSEventModifierFlags, NSMenu, NSMenuItem,
     NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
     NSImage, NSWindowButton, NSAnimatablePropertyContainer, NSControlTextEditingDelegate,
-    NSTextFieldDelegate,
+    NSTextFieldDelegate, NSAlert,
 };
 use std::collections::{HashMap, HashSet};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
@@ -128,6 +128,7 @@ pub enum SideKind {
     History,
     Inspector,
     ReviewPreview,
+    Changes,
     T3(i64),
     T3Launcher,
     /// Dock web app by index into config.dock_apps
@@ -140,8 +141,9 @@ impl SideKind {
             SideKind::Ai => AI_DRAWER_WIDTH,
             SideKind::Settings => SETTINGS_WIDTH,
             SideKind::App(_) | SideKind::T3(_) | SideKind::T3Launcher => crate::dock::APP_WIDTH,
-            SideKind::Inspector => 380.0,
+            SideKind::Inspector => 540.0,
             SideKind::ReviewPreview => 420.0,
+            SideKind::Changes => 460.0,
             SideKind::History => crate::history_panel::HISTORY_WIDTH,
         }
     }
@@ -220,6 +222,7 @@ pub struct BrowserController {
     t3_panel: Option<T3Panel>,
     t3_launcher: T3Launcher,
     inspector: InspectorSession,
+    projects: ProjectSession,
     review: ReviewDrawer,
     ipc_screenshot: std::sync::Arc<std::sync::atomic::AtomicBool>,
     app_panels: HashMap<String, (crate::dock::AppPanel, Retained<VeloxWebDelegate>)>,
@@ -890,6 +893,38 @@ define_class!(
             with_controller(|c| c.open_review_preview());
         }
 
+        #[unsafe(method(onChanges:))]
+        fn on_changes(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_changes());
+        }
+
+        #[unsafe(method(onT3Branch:))]
+        fn on_t3_branch(&self, _s: Option<&NSObject>) {
+            // Let the click finish before the menu takes over the event loop.
+            DispatchQueue::main().exec_async(|| { with_controller(|c| c.show_t3_branch_menu()); });
+        }
+
+        #[unsafe(method(onBranchItem:))]
+        fn on_branch_item(&self, sender: Option<&NSObject>) {
+            let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
+            let index = item.tag();
+            with_controller(|c| {
+                if let Some(branch) = usize::try_from(index).ok().and_then(|i| c.projects.branches.get(i)).map(|b| b.name.clone()) {
+                    c.switch_project_branch(branch);
+                }
+            });
+        }
+
+        #[unsafe(method(onNewBranch:))]
+        fn on_new_branch(&self, _s: Option<&NSObject>) {
+            DispatchQueue::main().exec_async(|| { with_controller(|c| c.prompt_new_branch()); });
+        }
+
+        #[unsafe(method(onLinkRepo:))]
+        fn on_link_repo(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_velox_page("velox://settings#spaces"));
+        }
+
         #[unsafe(method(onDockClose:))]
         fn on_dock_close(&self, _s: Option<&NSObject>) {
             with_controller(|c| c.set_side_panel(None));
@@ -1505,6 +1540,7 @@ pub fn run_browser() {
         t3_panel: None,
         t3_launcher: T3Launcher::default(),
         inspector: InspectorSession::default(),
+        projects: ProjectSession::default(),
         review: ReviewDrawer::default(),
         ipc_screenshot: Default::default(),
         app_panels: HashMap::new(),
@@ -1837,6 +1873,11 @@ impl BrowserController {
                     review.panel.layout_size(drawer_frame.size);
                 }
             }
+            SideKind::Changes => {
+                if let Some(changes) = &self.projects.changes {
+                    changes.panel.layout_size(drawer_frame.size);
+                }
+            }
             SideKind::T3(_) | SideKind::T3Launcher => {
                 if let Some(t3) = &self.t3_panel {
                     t3.panel.layout_size(drawer_frame.size);
@@ -1862,6 +1903,9 @@ impl BrowserController {
         for t in &self.tabs {
             if let Some(ref wv) = t.web_view {
                 unsafe { wv.configuration().userContentController().addContentRuleList(rules) };
+                if let Some(content) = t.delegate.as_ref().and_then(|d| d.popup_content()) {
+                    unsafe { content.addContentRuleList(rules) };
+                }
             }
         }
     }
@@ -1881,7 +1925,7 @@ impl BrowserController {
         let left_w = if self.config.appearance.side_tabs && !self.zen { SIDE_TABS_WIDTH + gap.max(6.0) } else { 0.0 };
         let available = w - 2.0 * inset - dock_w - left_w;
         let preferred_width = self.side_kind.width();
-        let adaptive = matches!(self.side_kind, SideKind::Inspector | SideKind::ReviewPreview | SideKind::T3(_) | SideKind::T3Launcher);
+        let adaptive = matches!(self.side_kind, SideKind::Inspector | SideKind::ReviewPreview | SideKind::Changes | SideKind::T3(_) | SideKind::T3Launcher);
         let min_page_width = if adaptive && drawer_open { 200.0 } else { 280.0 };
         let side_w = if adaptive {
             preferred_width.min((available - gap - min_page_width).max(160.0))
@@ -1911,6 +1955,12 @@ impl BrowserController {
                 if let Some(review) = &self.review.panel {
                     review.panel.layout_size(size);
                     theme::glass_set_content(&self.drawer_host, &review.panel.root);
+                }
+            }
+            SideKind::Changes => {
+                if let Some(changes) = &self.projects.changes {
+                    changes.panel.layout_size(size);
+                    theme::glass_set_content(&self.drawer_host, &changes.panel.root);
                 }
             }
             SideKind::T3(_) | SideKind::T3Launcher => {
@@ -4840,6 +4890,7 @@ include!("app_features.rs");
 include!("app_t3.rs");
 include!("app_t3_launcher.rs");
 include!("app_review.rs");
+include!("app_projects.rs");
 
 /// Splits "the auth PR from yesterday" into search words + a start time (unix seconds).
 fn content_query(q: &str) -> (String, Option<i64>) {

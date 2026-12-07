@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="en" data-boot>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Changes</title>
+<!--
+  Velox Changes panel: git state of the current project space, laid out like a task
+  detail card (title + key, property grid, description, sub-items). No external
+  resources; all repo data is written with textContent.
+-->
+<style>
+:root {
+  --fg: #111113; --fg2: #5F5F67; --fg3: #8E8E96; --fg4: #B4B4BB;
+  --muted: rgba(0,0,0,.04); --muted2: rgba(0,0,0,.07); --line: rgba(0,0,0,.07);
+  --accent: #0066FF; --accent-soft: rgba(0,102,255,.12);
+  --ok: #15803D; --mod: #0E7490; --warn: #B45309; --risk: #C2410C;
+  --add: #15803D; --del: #C2410C; --add-bg: rgba(21,128,61,.08); --del-bg: rgba(194,65,12,.08);
+  --bg: transparent; --opaque: #FFFFFF; --pop: #FFFFFF;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --ease: cubic-bezier(.2,.8,.2,1);
+  --shadow: 0 10px 30px rgba(0,0,0,.10), 0 1px 3px rgba(0,0,0,.06);
+}
+:root[data-dark] {
+  --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A; --fg4: #52525B;
+  --muted: rgba(255,255,255,.05); --muted2: rgba(255,255,255,.09); --line: rgba(255,255,255,.08);
+  --accent: #3B87FF; --accent-soft: rgba(59,135,255,.18);
+  --ok: #4ADE80; --mod: #38BDF8; --warn: #FBBF24; --risk: #FB923C;
+  --add: #4ADE80; --del: #FB923C; --add-bg: rgba(74,222,128,.08); --del-bg: rgba(251,146,60,.09);
+  --opaque: #18181B; --pop: #232327; --shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);
+}
+:root[data-opaque] { --bg: var(--opaque); }
+:root[data-boot] * { transition: none !important; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+body { display: flex; flex-direction: column; overflow: hidden; -webkit-user-select: none; user-select: none; }
+h1, h2, p { margin: 0; }
+[hidden] { display: none !important; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.sel { -webkit-user-select: text; user-select: text; }
+button { all: unset; box-sizing: border-box; cursor: default; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease); }
+button:hover { background: var(--muted); color: var(--fg); }
+button:disabled { opacity: .35; background: none; }
+button.icon { width: 28px; height: 28px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input, select, textarea { font: inherit; color: var(--fg); }
+
+/* Header */
+header { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 18px 12px 14px 20px; border-bottom: 1px solid var(--line); }
+.titles { flex: 1; min-width: 0; }
+h1 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sub { color: var(--fg3); font-size: 13px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools { display: flex; align-items: center; gap: 2px; }
+.pos { color: var(--fg3); font-size: 13px; padding: 0 6px; white-space: nowrap; }
+
+main { flex: 1; overflow: auto; padding: 18px 20px 20px; }
+/* Property grid */
+.props { display: grid; grid-template-columns: 70px minmax(0,1fr) 70px minmax(0,1fr); row-gap: 12px; column-gap: 10px; align-items: center; }
+@media (max-width: 400px) { .props { grid-template-columns: 70px minmax(0,1fr); } }
+.props dt { color: var(--fg3); }
+.props dd { margin: 0; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg); }
+.props dd span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.label { display: inline-flex; height: 22px; padding: 0 8px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 12.5px; font-weight: 500; align-items: center; }
+.avatar { width: 22px; height: 22px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 600; color: #fff; flex: none; }
+.more { margin-top: 14px; height: 26px; padding: 0 6px; margin-left: -6px; color: var(--fg); font-weight: 500; }
+.more svg { width: 14px; height: 14px; transition: transform .15s var(--ease); }
+.more[aria-expanded="true"] svg { transform: rotate(180deg); }
+.props.extra { margin-top: 10px; }
+
+section { margin-top: 26px; }
+section > h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+section > h2 .count { color: var(--fg3); font-weight: 400; }
+section > h2 .sp { flex: 1; }
+.desc { color: var(--fg); font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.desc .muted { color: var(--fg3); }
+
+/* File rows (subtasks) */
+.file { display: flex; align-items: center; gap: 12px; height: 38px; padding: 0 8px; margin: 0 -8px; border-radius: 9px; cursor: default; }
+.file:hover { background: var(--muted); }
+.file.open { background: var(--muted); }
+.file .st { width: 18px; height: 18px; }
+.file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.file .name b { font-weight: 400; color: var(--fg); }
+.file .name i { font-style: normal; color: var(--fg3); }
+.file .delta { font: 12px var(--mono); white-space: nowrap; }
+.file .delta .a { color: var(--add); } .file .delta .r { color: var(--del); margin-left: 6px; }
+.file .tag { font-size: 11.5px; color: var(--fg3); min-width: 54px; text-align: right; }
+.diff { margin: 2px -8px 8px; border-radius: 10px; background: var(--muted); overflow: auto; max-height: 420px; font: 11.5px/1.55 var(--mono); padding: 6px 0; }
+.diff div { padding: 0 12px; white-space: pre; }
+.diff .a { background: var(--add-bg); color: var(--add); }
+.diff .r { background: var(--del-bg); color: var(--del); }
+.diff .h { color: var(--accent); }
+.diff .m { color: var(--fg3); }
+
+/* Commits (checklist) */
+.commit { display: flex; align-items: center; gap: 12px; min-height: 36px; }
+.check { width: 18px; height: 18px; border-radius: 5px; background: var(--fg); color: var(--opaque); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.check svg { width: 12px; height: 12px; stroke-width: 2.5; }
+.commit .msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit .sha { font: 12px var(--mono); color: var(--fg3); }
+
+/* Branch picker */
+.picker { position: fixed; z-index: 10; width: 300px; max-height: 360px; display: flex; flex-direction: column; border-radius: 12px; background: var(--pop); box-shadow: var(--shadow); padding: 6px; }
+.picker input { height: 30px; border: 0; outline: 0; border-radius: 8px; padding: 0 10px; background: var(--muted); margin-bottom: 4px; }
+.picker .list { overflow: auto; }
+.picker button { display: flex; width: 100%; justify-content: flex-start; height: 30px; padding: 0 10px; color: var(--fg); font-size: 13px; }
+.picker button:hover, .picker button.hl { background: var(--accent); color: #fff; }
+.picker button .when { margin-left: auto; color: var(--fg3); font-size: 11.5px; }
+.picker button:hover .when, .picker button.hl .when { color: rgba(255,255,255,.75); }
+.picker .cur::after { content: "✓"; margin-left: 8px; }
+
+.empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 40px 28px; color: var(--fg3); }
+.empty strong { color: var(--fg); font-size: 15px; font-weight: 600; }
+.empty p { max-width: 300px; font-size: 13px; }
+.primary { height: 32px; padding: 0 14px; background: var(--fg); color: var(--opaque); font-weight: 500; border-radius: 9px; }
+.primary:hover { opacity: .88; background: var(--fg); color: var(--opaque); }
+.note { margin-top: 16px; padding: 9px 12px; border-radius: 9px; background: var(--muted); color: var(--fg2); font-size: 12.5px; }
+.note.risk { color: var(--risk); }
+
+footer { flex: none; margin: 0 12px 12px; padding: 10px 10px 10px 14px; border-radius: 16px; background: var(--muted); display: flex; align-items: center; gap: 8px; }
+footer label { color: var(--fg3); font-size: 12.5px; white-space: nowrap; }
+footer select { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-weight: 500; height: 30px; border-radius: 8px; }
+footer select:hover { background: var(--muted); }
+.bar { height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 200% 100%; animation: load 1.1s linear infinite; flex: none; }
+@keyframes load { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="7" r="2.2"/><path d="M6 7.2v9.6M18 9.2c0 5-12 2.5-12 7.6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 1 0-1.3-8.8A6 6 0 0 0 4.5 13 3.5 3.5 0 0 0 6 19z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+</svg>
+
+<div class="bar" id="loading" hidden></div>
+<header>
+  <div class="titles">
+    <h1 id="title">Changes</h1>
+    <p class="sub" id="subtitle"></p>
+  </div>
+  <div class="tools">
+    <button class="icon" id="prev" type="button" title="Previous file" aria-label="Previous file"><svg><use href="#i-up"/></svg></button>
+    <button class="icon" id="next" type="button" title="Next file" aria-label="Next file"><svg><use href="#i-down"/></svg></button>
+    <span class="pos num" id="pos"></span>
+    <button class="icon" id="github" type="button" title="Open on GitHub" aria-label="Open on GitHub"><svg><use href="#i-link"/></svg></button>
+    <button class="icon" id="refresh" type="button" title="Refresh" aria-label="Refresh"><svg><use href="#i-refresh"/></svg></button>
+    <button class="icon" id="close" type="button" title="Close" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+</header>
+
+<main id="main"></main>
+
+<footer id="foot" hidden>
+  <label for="thread">Review with</label>
+  <select id="thread" aria-label="T3 thread"></select>
+  <button class="primary" id="review" type="button">Ask agent</button>
+</footer>
+
+<script>
+(() => {
+  'use strict';
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.veloxChanges;
+  const post = (m) => { try { if (handler) handler.postMessage(JSON.stringify(m)); } catch (_) {} };
+  const $ = (id) => document.getElementById(id);
+  function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function icon(name) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    u.setAttribute('href', '#i-' + name); s.appendChild(u); return s;
+  }
+  // Status glyphs drawn like the task card: done ✓, in progress ◐, todo ○, removed ⊖.
+  function statusGlyph(kind, staged) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 20 20'); s.classList.add('st');
+    const add = (tag, attrs) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) n.setAttribute(k, attrs[k]); s.appendChild(n); return n; };
+    let color = 'var(--mod)';
+    if (staged) color = 'var(--ok)';
+    else if (kind === 'untracked' || kind === 'added') color = 'var(--fg3)';
+    else if (kind === 'deleted') color = 'var(--del)';
+    else if (kind === 'conflicted') color = 'var(--warn)';
+    s.style.color = color;
+    add('circle', { cx: 10, cy: 10, r: 8, 'stroke-width': 1.8 });
+    if (staged) add('path', { d: 'M6.5 10.2l2.4 2.4 4.6-4.8', 'stroke-width': 1.9 });
+    else if (kind === 'deleted') add('path', { d: 'M6.5 10h7', 'stroke-width': 1.9 });
+    else if (kind === 'conflicted') add('path', { d: 'M10 6v5M10 13.6v.1', 'stroke-width': 2 });
+    else if (kind !== 'untracked' && kind !== 'added') { const p = add('path', { d: 'M10 5a5 5 0 0 1 0 10z', 'stroke-width': 0 }); p.setAttribute('fill', 'currentColor'); }
+    return s;
+  }
+  function ago(unix) {
+    if (!unix) return '';
+    const d = Date.now() / 1000 - unix;
+    if (d < 60) return 'just now';
+    if (d < 3600) return Math.floor(d / 60) + ' min ago';
+    if (d < 86400) return Math.floor(d / 3600) + ' h ago';
+    if (d < 86400 * 2) return 'Yesterday';
+    if (d < 86400 * 30) return Math.floor(d / 86400) + ' days ago';
+    return new Date(unix * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  function initials(name) { return (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0].toUpperCase()).join(''); }
+  function hue(name) { let h = 0; for (const c of name || '') h = (h * 31 + c.charCodeAt(0)) % 360; return 'hsl(' + h + ' 55% 52%)'; }
+  function shortPath(p) { const home = p.match(/^\/Users\/[^/]+/); return home ? '~' + p.slice(home[0].length) : p; }
+
+  let S = null;
+  let openFile = null;
+  let cursor = -1;
+  const diffs = new Map();
+  let showMore = false;
+
+  window.veloxChangesState = (next) => {
+    S = next;
+    const root = document.documentElement;
+    root.toggleAttribute('data-dark', next.theme === 'dark');
+    root.toggleAttribute('data-opaque', !!next.opaque);
+    requestAnimationFrame(() => requestAnimationFrame(() => root.removeAttribute('data-boot')));
+    render();
+  };
+  window.veloxChangesDiff = (path, ok, text) => { diffs.set(path, { ok, text }); if (openFile === path) render(); };
+
+  function render() {
+    const main = $('main');
+    main.textContent = '';
+    $('loading').hidden = !S.loading;
+    const st = S.status;
+    const files = st ? st.files : [];
+    $('prev').disabled = $('next').disabled = !files.length;
+    $('pos').textContent = files.length ? (cursor >= 0 ? cursor + 1 : '–') + ' of ' + files.length : '';
+    $('github').hidden = !S.github;
+    renderThreads();
+    if (!S.linked) {
+      $('title').textContent = S.space || 'Changes';
+      $('subtitle').textContent = 'No project linked';
+      const e = el('div', 'empty');
+      e.appendChild(el('strong', '', 'Link this space to a project'));
+      e.appendChild(el('p', '', 'Pick a GitHub repo for “' + S.space + '”. Velox clones it if needed and shows its branch, changes and commits here and above your T3 chat.'));
+      const b = el('button', 'primary', 'Link a GitHub repo');
+      b.addEventListener('click', () => post({ kind: 'link-repo' }));
+      e.appendChild(b);
+      e.appendChild(el('p', '', 'Or type “> project owner/repo” in the command bar.'));
+      main.appendChild(e);
+      $('foot').hidden = true;
+      return;
+    }
+    $('subtitle').textContent = (S.github || shortPath(S.path)) + (st && st.name && S.github ? ', ' + S.space : '');
+    if (!st) {
+      $('title').textContent = S.loading ? 'Loading…' : 'Changes';
+      if (S.busy) main.appendChild(el('div', 'note', S.busy));
+      if (S.error) main.appendChild(el('div', 'note risk', S.error));
+      $('foot').hidden = true;
+      return;
+    }
+    $('title').textContent = st.detached ? 'Detached HEAD' : st.branch;
+    $('foot').hidden = !S.pins.length;
+
+    // Properties
+    const props = el('dl', 'props');
+    const prop = (label, build) => { props.appendChild(el('dt', '', label)); const dd = el('dd'); build(dd); props.appendChild(dd); };
+    const added = files.reduce((n, f) => n + f.added, 0);
+    const removed = files.reduce((n, f) => n + f.removed, 0);
+    const staged = files.filter((f) => f.staged).length;
+    prop('Status', (dd) => {
+      dd.appendChild(statusGlyph(files.length ? 'modified' : 'clean', !files.length));
+      dd.appendChild(el('span', '', files.length ? 'Uncommitted' : 'Clean'));
+    });
+    prop('Updated', (dd) => { dd.appendChild(el('span', '', ago(st.head.time) || '—')); });
+    prop('Author', (dd) => {
+      const a = el('span', 'avatar', initials(st.head.author)); a.style.background = hue(st.head.author); dd.appendChild(a);
+      dd.appendChild(el('span', '', st.head.author || '—'));
+    });
+    prop('Branch', (dd) => {
+      const b = el('button', 'label');
+      b.appendChild(icon('branch'));
+      b.querySelector('svg').style.cssText = 'width:13px;height:13px';
+      b.appendChild(document.createTextNode(st.detached ? 'detached' : st.branch));
+      b.title = 'Switch branch';
+      b.addEventListener('click', (e) => openPicker(e.currentTarget));
+      dd.appendChild(b);
+    });
+    prop('Diff', (dd) => {
+      const s = el('span', 'mono');
+      s.appendChild(el('span', '', '+' + added)).style.color = 'var(--add)';
+      s.appendChild(document.createTextNode('  '));
+      s.appendChild(el('span', '', '−' + removed)).style.color = 'var(--del)';
+      dd.appendChild(s);
+    });
+    prop('Remote', (dd) => {
+      dd.appendChild(icon('cloud'));
+      const text = st.upstream ? (st.ahead || st.behind ? (st.ahead ? st.ahead + ' ahead' : '') + (st.ahead && st.behind ? ', ' : '') + (st.behind ? st.behind + ' behind' : '') : 'Up to date') : 'Not pushed';
+      dd.appendChild(el('span', '', text));
+    });
+    main.appendChild(props);
+    const more = el('button', 'more');
+    more.setAttribute('aria-expanded', String(showMore));
+    more.appendChild(document.createTextNode(showMore ? 'Fewer properties' : 'More properties'));
+    more.appendChild(icon('down'));
+    more.addEventListener('click', () => { showMore = !showMore; render(); });
+    main.appendChild(more);
+    if (showMore) {
+      const extra = el('dl', 'props extra');
+      const add = (k, v) => { extra.appendChild(el('dt', '', k)); const dd = el('dd'); dd.appendChild(el('span', 'sel', v)); extra.appendChild(dd); };
+      add('Project', S.github || st.name);
+      add('Folder', shortPath(S.path));
+      add('Upstream', st.upstream || '—');
+      add('Commit', st.head.sha || '—');
+      add('Staged', staged + ' of ' + files.length);
+      add('Stashes', String(st.stashes));
+      main.appendChild(extra);
+    }
+    if (S.busy) main.appendChild(el('div', 'note', S.busy));
+    if (S.error) main.appendChild(el('div', 'note risk', S.error));
+
+    // Description = last commit
+    const desc = el('section');
+    desc.appendChild(el('h2', '', 'Last commit'));
+    const d = el('p', 'desc sel');
+    d.appendChild(document.createTextNode(st.head.subject || 'No commits yet'));
+    if (st.head.body) { d.appendChild(document.createTextNode('\n\n')); d.appendChild(el('span', 'muted', st.head.body)); }
+    desc.appendChild(d);
+    main.appendChild(desc);
+
+    // Changes = subtasks
+    const sec = el('section');
+    const h = el('h2', '', 'Changes');
+    h.appendChild(el('span', 'count num', files.length ? staged + ' of ' + files.length + ' staged' : 'none'));
+    sec.appendChild(h);
+    if (!files.length) sec.appendChild(el('p', 'desc', 'Working tree is clean.')).style.color = 'var(--fg3)';
+    files.forEach((f, i) => {
+      const row = el('div', 'file' + (openFile === f.path ? ' open' : ''));
+      row.appendChild(statusGlyph(f.kind, f.staged));
+      const name = el('span', 'name');
+      const slash = f.path.lastIndexOf('/');
+      // direction: rtl keeps the file name visible when the path is long.
+      const wrap = el('bdi');
+      if (slash >= 0) wrap.appendChild(el('i', '', f.path.slice(0, slash + 1)));
+      wrap.appendChild(el('b', '', f.path.slice(slash + 1)));
+      name.appendChild(wrap);
+      name.title = f.orig_path ? f.orig_path + ' → ' + f.path : f.path;
+      row.appendChild(name);
+      const delta = el('span', 'delta num');
+      if (f.added) delta.appendChild(el('span', 'a', '+' + f.added));
+      if (f.removed) delta.appendChild(el('span', 'r', '−' + f.removed));
+      row.appendChild(delta);
+      row.appendChild(el('span', 'tag', f.kind === 'untracked' ? 'new' : f.kind));
+      row.addEventListener('click', () => toggleFile(f.path, i));
+      sec.appendChild(row);
+      if (openFile === f.path) sec.appendChild(diffView(f.path));
+    });
+    if (st.truncated) sec.appendChild(el('div', 'note', 'Showing the first 400 files.'));
+    main.appendChild(sec);
+
+    // Commits to push = checklist
+    if (st.commits_ahead.length) {
+      const c = el('section');
+      const ch = el('h2', '', 'To push');
+      ch.appendChild(el('span', 'count num', st.commits_ahead.length + (st.ahead > st.commits_ahead.length ? ' of ' + st.ahead : '')));
+      c.appendChild(ch);
+      st.commits_ahead.forEach((cm) => {
+        const row = el('div', 'commit');
+        const box = el('span', 'check'); box.appendChild(icon('check')); row.appendChild(box);
+        row.appendChild(el('span', 'msg', cm.subject));
+        row.appendChild(el('span', 'sha', cm.sha));
+        c.appendChild(row);
+      });
+      main.appendChild(c);
+    }
+  }
+
+  function diffView(path) {
+    const box = el('div', 'diff sel');
+    const d = diffs.get(path);
+    if (!d) { box.appendChild(el('div', 'm', 'Loading diff…')); return box; }
+    if (!d.ok) { box.appendChild(el('div', 'r', d.text)); return box; }
+    d.text.split('\n').slice(0, 3000).forEach((line) => {
+      let cls = '';
+      if (/^(diff |index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(line)) cls = 'm';
+      else if (line.startsWith('@@')) cls = 'h';
+      else if (line.startsWith('+')) cls = 'a';
+      else if (line.startsWith('-')) cls = 'r';
+      box.appendChild(el('div', cls, line || ' '));
+    });
+    return box;
+  }
+
+  function toggleFile(path, index) {
+    cursor = index;
+    if (openFile === path) { openFile = null; render(); return; }
+    openFile = path;
+    diffs.delete(path);
+    post({ kind: 'diff', path });
+    render();
+    const row = document.querySelectorAll('.file')[index];
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  }
+  function step(delta) {
+    const files = (S && S.status && S.status.files) || [];
+    if (!files.length) return;
+    const i = cursor < 0 ? 0 : (cursor + delta + files.length) % files.length;
+    openFile = null;
+    toggleFile(files[i].path, i);
+  }
+  $('prev').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+  $('refresh').addEventListener('click', () => { diffs.clear(); post({ kind: 'refresh' }); });
+  $('close').addEventListener('click', () => post({ kind: 'close' }));
+  $('github').addEventListener('click', () => post({ kind: 'open-github' }));
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest('input, textarea, select')) return;
+    if (e.key === 'j' || e.key === 'ArrowDown' && e.altKey) step(1);
+    if (e.key === 'k' || e.key === 'ArrowUp' && e.altKey) step(-1);
+    if (e.key === 'r' && !e.metaKey) post({ kind: 'refresh' });
+    if (e.key === 'Escape') closePicker();
+  });
+
+  // Branch picker
+  let picker = null;
+  function closePicker() { if (picker) { picker.remove(); picker = null; } }
+  function openPicker(anchor) {
+    closePicker();
+    picker = el('div', 'picker');
+    const input = el('input');
+    input.placeholder = 'Switch or create a branch';
+    input.spellcheck = false;
+    const list = el('div', 'list');
+    picker.appendChild(input);
+    picker.appendChild(list);
+    let hl = 0;
+    const draw = () => {
+      list.textContent = '';
+      const q = input.value.trim().toLowerCase();
+      const items = S.branches.filter((b) => !q || b.name.toLowerCase().includes(q)).slice(0, 40);
+      const options = items.map((b) => ({ label: b.name, when: ago(b.updated), current: b.current, run: () => post({ kind: 'switch', branch: b.name }) }));
+      if (q && !S.branches.some((b) => b.name.toLowerCase() === q)) options.push({ label: 'Create “' + input.value.trim() + '”', when: '', run: () => post({ kind: 'create-branch', name: input.value.trim() }) });
+      hl = Math.min(hl, Math.max(0, options.length - 1));
+      options.forEach((o, i) => {
+        const b = el('button', (o.current ? 'cur' : '') + (i === hl ? ' hl' : ''), o.label);
+        if (o.when) b.appendChild(el('span', 'when', o.when));
+        b.addEventListener('click', () => { closePicker(); if (!o.current) o.run(); });
+        list.appendChild(b);
+      });
+      picker._options = options;
+    };
+    input.addEventListener('input', () => { hl = 0; draw(); });
+    input.addEventListener('keydown', (e) => {
+      const n = (picker._options || []).length;
+      if (e.key === 'ArrowDown') { e.preventDefault(); hl = Math.min(n - 1, hl + 1); draw(); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); hl = Math.max(0, hl - 1); draw(); }
+      if (e.key === 'Enter') { const o = picker._options[hl]; closePicker(); if (o && !o.current) o.run(); }
+      if (e.key === 'Escape') closePicker();
+    });
+    document.body.appendChild(picker);
+    const r = anchor.getBoundingClientRect();
+    picker.style.left = Math.max(8, Math.min(r.left, innerWidth - 308)) + 'px';
+    picker.style.top = Math.min(r.bottom + 6, innerHeight - 200) + 'px';
+    draw();
+    input.focus();
+  }
+  document.addEventListener('mousedown', (e) => { if (picker && !picker.contains(e.target)) closePicker(); });
+
+  // Review with a T3 agent
+  function renderThreads() {
+    const sel = $('thread');
+    const keep = sel.value;
+    sel.textContent = '';
+    (S.pins || []).forEach((p) => { const o = el('option', '', p.name); o.value = p.id; sel.appendChild(o); });
+    if ((S.pins || []).some((p) => p.id === keep)) sel.value = keep;
+  }
+  function reviewText() {
+    const st = S.status;
+    const lines = ['Review the uncommitted changes in ' + (S.github || st.name) + ' on branch ' + st.branch + '. Point out bugs and anything that should not be committed.', '', '## Changed files'];
+    st.files.forEach((f) => lines.push('- ' + (f.kind === 'untracked' ? 'new' : f.kind) + (f.staged ? ' (staged)' : '') + ': ' + (f.orig_path ? f.orig_path + ' → ' : '') + f.path + ' (+' + f.added + ' −' + f.removed + ')'));
+    if (st.commits_ahead.length) {
+      lines.push('', '## Commits not pushed yet');
+      st.commits_ahead.forEach((c) => lines.push('- ' + c.sha + ' ' + c.subject));
+    }
+    lines.push('', 'Repository: ' + S.path);
+    return lines.join('\n');
+  }
+  $('review').addEventListener('click', () => {
+    if (!S || !S.status || !$('thread').value) return;
+    post({ kind: 'review', pinId: $('thread').value, text: reviewText() });
+  });
+
+  post({ kind: 'ready' });
+})();
+</script>
+</body>
+</html>

@@ -243,7 +243,7 @@ impl BrowserController {
             .is_none_or(|panel| panel.store_id != store_id)
         {
             let (view, navigation) = crate::t3_panel::build(self.mtm, origin, &store);
-            let panel = crate::dock::AppPanel::private(
+            let panel = crate::dock::AppPanel::t3(
                 self.mtm,
                 "T3 Code",
                 view,
@@ -260,6 +260,8 @@ impl BrowserController {
         let t3 = self.t3_panel.as_ref().expect("launcher panel was created");
         t3.panel.set_title("T3 Code");
         let view = t3.panel.web_view.clone();
+        self.refresh_t3_branch();
+        self.refresh_project();
         if self.side_open && self.side_kind == SideKind::T3Launcher {
             self.mount_side_content(SideKind::T3Launcher, false);
         } else {

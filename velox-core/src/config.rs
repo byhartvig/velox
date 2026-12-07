@@ -184,11 +184,11 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Light,
+            theme: ThemeMode::Dark,
             accent_hex: "#0066FF".to_string(),
             top_bar_density: TopBarDensity::Comfortable,
             liquid_glass: true,
-            glass_opacity: 0.90,
+            glass_opacity: 0.72,
             default_zoom: 1.0,
             show_ram_badge: false,
             show_nav_buttons: false,
@@ -424,6 +424,24 @@ pub struct SpaceConfig {
     /// Notes the assistant gets with every question in this space (project, stack, tone…)
     #[serde(default)]
     pub ai_context: String,
+    /// The project this space is about: a GitHub repo and its local checkout.
+    #[serde(default)]
+    pub repo: SpaceRepo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SpaceRepo {
+    /// `owner/name` on GitHub (may be empty for a local-only repo)
+    pub github: String,
+    /// Absolute path of the local checkout
+    pub path: String,
+}
+
+impl SpaceRepo {
+    pub fn is_set(&self) -> bool {
+        !self.path.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -443,6 +461,7 @@ pub fn default_spaces() -> Vec<SpaceConfig> {
         color: "#0066FF".into(),
         icon: "house".into(),
         ai_context: String::new(),
+        repo: SpaceRepo::default(),
     }]
 }
 

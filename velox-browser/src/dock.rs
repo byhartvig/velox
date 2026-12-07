@@ -442,6 +442,8 @@ pub struct AppPanel {
     pub web_view: Retained<objc2_web_kit::WKWebView>,
     title: Option<Retained<NSTextField>>,
     buttons: Vec<Retained<NSButton>>,
+    /// T3 panels: the project branch selector pill at the top left.
+    branch: Option<Retained<NSButton>>,
 }
 
 impl AppPanel {
@@ -449,12 +451,69 @@ impl AppPanel {
         Self::build(mtm, web_view, height, Some((name, palette, target)), true)
     }
 
-    pub fn private(mtm: MainThreadMarker, name: &str, web_view: Retained<objc2_web_kit::WKWebView>, height: CGFloat, palette: &ThemePalette, target: &objc2::runtime::AnyObject) -> Self {
-        Self::build(mtm, web_view, height, Some((name, palette, target)), false)
-    }
-
     pub fn headerless(mtm: MainThreadMarker, web_view: Retained<objc2_web_kit::WKWebView>, height: CGFloat) -> Self {
         Self::build(mtm, web_view, height, None, false)
+    }
+
+    /// T3 chat: branch selector, thread title, Changes and Close. The web view has no
+    /// frame of its own so the chat sits directly on the glass.
+    pub fn t3(mtm: MainThreadMarker, name: &str, web_view: Retained<objc2_web_kit::WKWebView>, height: CGFloat, palette: &ThemePalette, target: &objc2::runtime::AnyObject) -> Self {
+        let mut me = Self::build(mtm, web_view, height, Some((name, palette, target)), false);
+        if let Some(title) = &me.title {
+            title.setFont(Some(&theme::font_regular(12.5)));
+            title.setTextColor(Some(&palette.text_secondary));
+        }
+        let changes = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::ZERO);
+        changes.setBordered(false);
+        changes.setTitle(&NSString::from_str(""));
+        changes.setImage(icons::icon("git-compare", 14.0).as_deref());
+        changes.setContentTintColor(Some(&palette.text_tertiary));
+        changes.setToolTip(Some(&NSString::from_str("Changes")));
+        unsafe {
+            changes.setTarget(Some(target));
+            changes.setAction(Some(sel!(onChanges:)));
+        }
+        me.root.addSubview(&changes);
+        me.buttons.insert(0, changes);
+        let pill = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::ZERO);
+        pill.setBordered(false);
+        pill.setImage(icons::icon("git-branch", 13.0).as_deref());
+        pill.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+        pill.setImageHugsTitle(true);
+        pill.setFont(Some(&theme::font_semibold(12.5)));
+        pill.setContentTintColor(Some(&palette.text_primary));
+        pill.setToolTip(Some(&NSString::from_str("Switch branch")));
+        pill.setWantsLayer(true);
+        if let Some(layer) = pill.layer() {
+            layer.setCornerRadius(8.0);
+            let fill = if palette.is_dark { objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.08) } else { objc2_app_kit::NSColor::colorWithWhite_alpha(0.0, 0.05) };
+            layer.setBackgroundColor(Some(&fill.CGColor()));
+        }
+        unsafe {
+            pill.setTarget(Some(target));
+            pill.setAction(Some(sel!(onT3Branch:)));
+        }
+        me.root.addSubview(&pill);
+        me.branch = Some(pill);
+        me.web_view.layer().inspect(|l| l.setCornerRadius(0.0));
+        me.layout(height);
+        me
+    }
+
+    /// Updates the branch pill (T3 panels only).
+    pub fn set_branch(&self, text: &str, palette: &ThemePalette) {
+        if let Some(pill) = &self.branch {
+            let attrs = objc2_foundation::NSDictionary::from_slices(
+                &[unsafe { objc2_app_kit::NSFontAttributeName }, unsafe { objc2_app_kit::NSForegroundColorAttributeName }],
+                &[&*theme::font_semibold(12.5) as &objc2::runtime::AnyObject, &*palette.text_primary as &objc2::runtime::AnyObject],
+            );
+            let title = unsafe { objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&format!(" {text}  ⌄")), &attrs) };
+            pill.setAttributedTitle(&title);
+        }
+    }
+
+    pub fn branch_button(&self) -> Option<&NSButton> {
+        self.branch.as_deref()
     }
 
     fn build(
@@ -494,7 +553,7 @@ impl AppPanel {
             l.setMasksToBounds(true);
         }
         root.addSubview(&web_view);
-        let me = Self { root, web_view, title, buttons };
+        let me = Self { root, web_view, title, buttons, branch: None };
         me.layout(height);
         me
     }
@@ -512,7 +571,17 @@ impl AppPanel {
     pub fn layout_size(&self, size: CGSize) {
         let (width, height) = (size.width, size.height);
         self.root.setFrameSize(size);
-        let top_inset = if let Some(title) = &self.title {
+        let right = 16.0 + self.buttons.len() as CGFloat * 30.0;
+        let top_inset = if let Some(pill) = &self.branch {
+            let fit = pill.fittingSize().width + 16.0;
+            let pill_w = fit.clamp(90.0, (width * 0.55).max(90.0));
+            pill.setFrame(CGRect::new(CGPoint::new(12.0, height - 38.0), CGSize::new(pill_w, 28.0)));
+            if let Some(title) = &self.title {
+                let x = 12.0 + pill_w + 10.0;
+                title.setFrame(CGRect::new(CGPoint::new(x, height - 31.0), CGSize::new((width - x - right).max(0.0), 16.0)));
+            }
+            46.0
+        } else if let Some(title) = &self.title {
             title.setFrame(CGRect::new(CGPoint::new(18.0, height - 32.0), CGSize::new(width - 100.0, 18.0)));
             44.0
         } else {
@@ -521,6 +590,10 @@ impl AppPanel {
         for (i, button) in self.buttons.iter().rev().enumerate() {
             button.setFrame(CGRect::new(CGPoint::new(width - 36.0 - i as CGFloat * 30.0, height - 36.0), CGSize::new(28.0, 28.0)));
         }
-        self.web_view.setFrame(CGRect::new(CGPoint::new(6.0, 6.0), CGSize::new(width - 12.0, height - 6.0 - top_inset)));
+        if self.branch.is_some() {
+            self.web_view.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width, height - top_inset)));
+        } else {
+            self.web_view.setFrame(CGRect::new(CGPoint::new(6.0, 6.0), CGSize::new(width - 12.0, height - 6.0 - top_inset)));
+        }
     }
 }
