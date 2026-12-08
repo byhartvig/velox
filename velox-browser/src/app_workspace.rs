@@ -74,13 +74,13 @@ impl BrowserController {
     /// Fills in the T3 repository from the repo folder's `origin` remote when it's empty.
     fn detect_workspace_t3_repo(&mut self, announce: bool) {
         let Some(ws) = self.current_workspace() else { return };
-        if ws.repo.is_empty() {
+        if ws.repo.path.is_empty() {
             if announce {
                 self.show_toast("Set the repo folder first");
             }
             return;
         }
-        match ws_core::detect_t3_repository(&ws.repo) {
+        match ws_core::detect_t3_repository(&ws.repo.path) {
             Some(repo) => {
                 let _ = self.update_workspace(WorkspacePatch { t3_repo: Some(repo.clone()), ..WorkspacePatch::default() });
                 if announce {
@@ -95,7 +95,8 @@ impl BrowserController {
     /// "T3 · owner/name · Codex gpt-5.5", for the command bar.
     fn t3_target_label(&self) -> String {
         let Some(ws) = self.current_workspace() else { return "T3".into() };
-        let project = if ws.t3_repo.is_empty() { "pick a project".to_string() } else { ws.t3_repo.clone() };
+        let project = ws_core::t3_project(&ws);
+        let project = if project.is_empty() { "pick a project".to_string() } else { project };
         let agent = ws_core::T3_PROVIDERS.iter().find(|(id, _)| *id == ws.t3_provider).map(|(_, n)| *n);
         match (agent, ws.t3_model.is_empty()) {
             (Some(agent), false) => format!("T3 · {project} · {agent} {}", ws.t3_model),
@@ -128,7 +129,7 @@ impl BrowserController {
         st["private"] = serde_json::json!(false);
         st["workspace"] = serde_json::json!({
             "id": ws.id, "name": ws.name, "color": ws.color, "icon": ws.icon,
-            "notes": ws.ai_context, "repo": ws.repo, "dev_url": ws.dev_url, "links": ws.links,
+            "notes": ws.ai_context, "repo": ws.repo.path, "github": ws.repo.github, "t3_project": ws_core::t3_project(&ws), "dev_url": ws.dev_url, "links": ws.links,
             "t3_repo": ws.t3_repo, "t3_provider": ws.t3_provider, "t3_model": ws.t3_model,
         });
         st["t3"] = serde_json::json!({
@@ -191,7 +192,7 @@ impl BrowserController {
     /// Opens a T3 draft with the handoff: in the T3 panel for a local server, else in T3's app.
     /// Opens the T3 draft. Returns whether it opened.
     fn send_to_t3(&mut self, hand: Handoff, destination: T3Destination) -> bool {
-        if self.current_workspace().is_some_and(|ws| ws.t3_repo.is_empty() && !ws.repo.is_empty()) {
+        if self.current_workspace().is_some_and(|ws| ws_core::t3_project(&ws).is_empty() && !ws.repo.path.is_empty()) {
             self.detect_workspace_t3_repo(false);
         }
         let Some(ws) = self.current_workspace() else {
@@ -263,7 +264,7 @@ impl BrowserController {
             _ => return,
         };
         match self.update_workspace(patch) {
-            Ok(()) if field == "repo" && self.current_workspace().is_some_and(|w| w.t3_repo.is_empty()) => self.detect_workspace_t3_repo(false),
+            Ok(()) if field == "repo" && self.current_workspace().is_some_and(|w| ws_core::t3_project(&w).is_empty()) => self.detect_workspace_t3_repo(false),
             Ok(()) => {}
             Err(e) => {
                 self.show_toast(&e);

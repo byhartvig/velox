@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 mod ai_drawer;
 mod anim;
 mod app;
@@ -8,6 +9,7 @@ mod passwords;
 mod page_comments;
 mod downloads;
 mod overlays;
+mod changes;
 mod command_bar;
 mod group_editor;
 mod history_panel;

@@ -296,6 +296,11 @@ impl Handoff {
     }
 }
 
+/// The repository T3 knows this workspace's project by: the override, else the linked GitHub repo.
+pub fn t3_project(ws: &SpaceConfig) -> String {
+    if ws.t3_repo.trim().is_empty() { ws.repo.github.clone() } else { ws.t3_repo.clone() }
+}
+
 /// `<origin>/new?prompt=…&repo=…&provider=…&model=…`: T3 opens a draft in the project for
 /// `repo` (or asks), with that agent and model picked.
 pub fn t3_new_thread_link(origin: &str, prompt: &str, ws: &SpaceConfig) -> Result<url::Url, String> {
@@ -306,7 +311,7 @@ pub fn t3_new_thread_link(origin: &str, prompt: &str, ws: &SpaceConfig) -> Resul
     {
         let mut q = url.query_pairs_mut();
         q.append_pair("prompt", prompt);
-        if let Some(repo) = t3_repository(&ws.t3_repo) {
+        if let Some(repo) = t3_repository(&t3_project(ws)) {
             q.append_pair("repo", &repo);
         }
         if !ws.t3_provider.is_empty() {
@@ -390,7 +395,7 @@ pub fn new_workspace(cfg: &VeloxConfig, name: &str, id: String) -> SpaceConfig {
         color,
         icon: icon.into(),
         ai_context: String::new(),
-        repo: String::new(),
+        repo: Default::default(),
         dev_url: String::new(),
         links: Vec::new(),
         t3_repo: String::new(),
@@ -405,9 +410,10 @@ pub fn summary(ws: &SpaceConfig, current: bool) -> Value {
         "name": ws.name,
         "color": ws.color,
         "icon": ws.icon,
-        "repo": ws.repo,
+        "repo": ws.repo.path,
+        "github": ws.repo.github,
         "dev_url": ws.dev_url,
-        "t3_repo": ws.t3_repo,
+        "t3_repo": t3_project(ws),
         "current": current,
     })
 }
@@ -419,10 +425,11 @@ pub fn context(cfg: &VeloxConfig, ws: &SpaceConfig, live: Option<&Live>) -> Valu
             "id": ws.id,
             "name": ws.name,
             "notes": ws.ai_context,
-            "repo": ws.repo,
+            "repo": ws.repo.path,
+            "github": ws.repo.github,
             "dev_url": ws.dev_url,
             "links": ws.links,
-            "t3_repo": ws.t3_repo,
+            "t3_repo": t3_project(ws),
         },
         "current": cfg.current_space == ws.id,
         "browser_running": live.is_some(),
@@ -461,7 +468,7 @@ fn apply_patch(cfg: &mut VeloxConfig, id: &str, patch: WorkspacePatch) -> Result
         ws.ai_context = clip(&notes, MAX_NOTE_CHARS);
     }
     if let Some(repo) = repo {
-        ws.repo = repo;
+        ws.repo.path = repo;
     }
     if let Some(dev_url) = dev_url {
         ws.dev_url = dev_url;
@@ -512,11 +519,11 @@ pub fn handle(req: WorkspaceRequest, cfg: &mut VeloxConfig, live: Option<&Live>,
                 return Err(format!("A workspace called “{name}” already exists."));
             }
             let mut ws = new_workspace(cfg, &name, new_id());
-            ws.repo = clean_repo(repo.as_deref().unwrap_or(""))?;
+            ws.repo.path = clean_repo(repo.as_deref().unwrap_or(""))?;
             ws.dev_url = clean_dev_url(dev_url.as_deref().unwrap_or(""))?;
             ws.ai_context = clip(notes.as_deref().unwrap_or(""), MAX_NOTE_CHARS);
-            if !ws.repo.is_empty() {
-                ws.t3_repo = detect_t3_repository(&ws.repo).unwrap_or_default();
+            if !ws.repo.path.is_empty() && ws.repo.github.is_empty() {
+                ws.t3_repo = detect_t3_repository(&ws.repo.path).unwrap_or_default();
             }
             let data = context(cfg, &ws, live);
             cfg.spaces.push(ws);
@@ -650,7 +657,7 @@ mod tests {
         .unwrap();
         assert!(out.config_changed);
         let ws = resolve(&cfg, Some("shop")).unwrap();
-        assert_eq!((ws.id.as_str(), ws.repo.as_str(), ws.dev_url.as_str()), ("NEW-ID", "~/code/shop", "http://localhost:5173"));
+        assert_eq!((ws.id.as_str(), ws.repo.path.as_str(), ws.dev_url.as_str()), ("NEW-ID", "~/code/shop", "http://localhost:5173"));
         assert!(handle(WorkspaceRequest::Create { name: "shop".into(), repo: None, dev_url: None, notes: None }, &mut cfg, None, id).is_err());
         assert!(handle(WorkspaceRequest::Create { name: "X".into(), repo: Some("relative/path".into()), dev_url: None, notes: None }, &mut cfg, None, id).is_err());
 

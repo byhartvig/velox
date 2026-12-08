@@ -11,7 +11,7 @@ use objc2_web_kit::{
     WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     WKWindowFeatures,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
 use velox_core::config::VeloxConfig;
 use velox_core::focus_mods::{build_universal_user_script, privacy_content_rules_json};
@@ -62,6 +62,8 @@ pub struct WebDelegateIvars {
     pending_headers: RefCell<Option<(String, HeaderPresence)>>,
     main_frame_headers: RefCell<Option<(String, HeaderPresence)>>,
     document_generation: Cell<u64>,
+    inspector_picker: OnceCell<Retained<crate::inspector::FramePicker>>,
+    popup_content: OnceCell<Retained<WKUserContentController>>,
 }
 
 define_class!(
@@ -140,6 +142,9 @@ define_class!(
         fn did_start_provisional(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             if !self.ivars().is_popup {
                 self.advance_document_generation();
+                if let Some(picker) = self.inspector_picker() {
+                    picker.cancel();
+                }
                 self.ivars().pending_headers.borrow_mut().take();
                 crate::app::on_inspector_navigation(&self.ivars().tab_id.borrow());
             }
@@ -149,6 +154,9 @@ define_class!(
         fn content_process_terminated(&self, _web_view: &WKWebView) {
             if !self.ivars().is_popup {
                 self.advance_document_generation();
+                if let Some(picker) = self.inspector_picker() {
+                    picker.clear_documents();
+                }
                 self.ivars().pending_headers.borrow_mut().take();
                 self.ivars().main_frame_headers.borrow_mut().take();
                 crate::app::on_inspector_navigation(&self.ivars().tab_id.borrow());
@@ -222,6 +230,9 @@ define_class!(
                 crate::app::on_popup_navigated(&id, &url, &title);
             } else {
                 self.advance_document_generation();
+                if let Some(picker) = self.inspector_picker() {
+                    picker.cancel();
+                }
                 *self.ivars().main_frame_headers.borrow_mut() = self.ivars().pending_headers.borrow_mut().take();
                 crate::app::on_inspector_navigation(&id);
                 crate::app::on_tab_navigated(&id, &url, &title, false);
@@ -307,6 +318,11 @@ define_class!(
                 (url, width, height)
             };
 
+            // WebKit's supplied configuration carries the opener relationship. Keep
+            // that configuration and use the tab's content controller for popups.
+            if let Some(content) = self.popup_content() {
+                unsafe { configuration.setUserContentController(content) };
+            }
             crate::app::open_oauth_popup(configuration, &url, width, height)
         }
 
@@ -390,6 +406,14 @@ impl VeloxWebDelegate {
         self.ivars().document_generation.get()
     }
 
+    pub fn inspector_picker(&self) -> Option<&crate::inspector::FramePicker> {
+        self.ivars().inspector_picker.get().map(|picker| &**picker)
+    }
+
+    pub fn popup_content(&self) -> Option<&WKUserContentController> {
+        self.ivars().popup_content.get().map(|content| &**content)
+    }
+
     pub fn main_frame_headers(&self, active_url: &str) -> Option<HeaderPresence> {
         self.ivars().main_frame_headers.borrow().as_ref()
             .filter(|(url, _)| url.split('#').next() == active_url.split('#').next())
@@ -404,6 +428,8 @@ impl VeloxWebDelegate {
             pending_headers: RefCell::new(None),
             main_frame_headers: RefCell::new(None),
             document_generation: Cell::new(0),
+            inspector_picker: OnceCell::new(),
+            popup_content: OnceCell::new(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -432,6 +458,46 @@ pub fn build_tab_webview(
         // Real fullscreen for videos (YouTube, Netflix, our Cinema player)
         prefs.setElementFullscreenEnabled(true);
 
+        let content = tab_content_controller(mtm, config, content_rules, blocklist);
+        if !delegate.ivars().is_popup {
+            // OAuth popups otherwise inherit the tab controller, including all-frame scripts.
+            assert!(delegate.ivars().popup_content.set(
+                tab_content_controller(mtm, config, content_rules, blocklist)
+            ).is_ok());
+            let picker = crate::inspector::FramePicker::install(mtm, &content);
+            assert!(delegate.ivars().inspector_picker.set(picker).is_ok());
+        }
+        wk_cfg.setUserContentController(&content);
+        // Stop media with sound from autoplaying (Safari default); silent autoplay stays allowed
+        if config.appearance.block_autoplay {
+            wk_cfg.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::Audio);
+        } else {
+            wk_cfg.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::None);
+        }
+
+        let wv = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &wk_cfg);
+        if let Some(picker) = delegate.inspector_picker() {
+            picker.attach(&wv);
+        }
+        wv.setCustomUserAgent(Some(&NSString::from_str(SAFARI_COMPAT_UA)));
+        wv.setAllowsBackForwardNavigationGestures(true);
+        wv.setAllowsMagnification(true);
+        // Right-click → Inspect Element (Web Inspector)
+        wv.setInspectable(true);
+        wv.setPageZoom(config.appearance.default_zoom.clamp(0.5, 2.5));
+        wv.setNavigationDelegate(Some(objc2::runtime::ProtocolObject::from_ref(delegate)));
+        wv.setUIDelegate(Some(objc2::runtime::ProtocolObject::from_ref(delegate)));
+        wv
+    }
+}
+
+fn tab_content_controller(
+    mtm: MainThreadMarker,
+    config: &VeloxConfig,
+    content_rules: Option<&WKContentRuleList>,
+    blocklist: Option<&WKContentRuleList>,
+) -> Retained<WKUserContentController> {
+    unsafe {
         // Inject universal Focus Mods script at document start & end (zero flash of YouTube/X clutter)
         let ucc = WKUserContentController::new(mtm);
         let focus_script_src =
@@ -470,24 +536,7 @@ pub fn build_tab_webview(
             );
             ucc.addUserScript(&cb);
         }
-        wk_cfg.setUserContentController(&ucc);
-        // Stop media with sound from autoplaying (Safari default); silent autoplay stays allowed
-        if config.appearance.block_autoplay {
-            wk_cfg.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::Audio);
-        } else {
-            wk_cfg.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::None);
-        }
-
-        let wv = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &wk_cfg);
-        wv.setCustomUserAgent(Some(&NSString::from_str(SAFARI_COMPAT_UA)));
-        wv.setAllowsBackForwardNavigationGestures(true);
-        wv.setAllowsMagnification(true);
-        // Right-click → Inspect Element (Web Inspector)
-        wv.setInspectable(true);
-        wv.setPageZoom(config.appearance.default_zoom.clamp(0.5, 2.5));
-        wv.setNavigationDelegate(Some(objc2::runtime::ProtocolObject::from_ref(delegate)));
-        wv.setUIDelegate(Some(objc2::runtime::ProtocolObject::from_ref(delegate)));
-        wv
+        ucc
     }
 }
 

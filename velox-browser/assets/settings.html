@@ -327,10 +327,25 @@ function spacesEditor() {
     box.append(h('div', {},
       h('div', { style: 'display:flex;align-items:center;gap:10px;margin-bottom:8px' }, h('span', { class: 'dot', style: 'width:10px;height:10px;background:' + x.color }),
         text('/spaces/' + i + '/name', 'Name'), active ? h('span', { class: 's', style: 'color:var(--fg3);font-size:12.5px' }, 'Current') : null),
-      area('/spaces/' + i + '/ai_context', 'Notes for agents in this workspace — e.g. “Findelbil: Next.js + Supabase app for car dealers. Answer in Danish, keep it short.”')));
+      area('/spaces/' + i + '/ai_context', 'Notes for agents in this workspace — e.g. “Findelbil: Next.js + Supabase app for car dealers. Answer in Danish, keep it short.”'),
+      projectRow(x)));
   });
-  box.append(h('div', { class: 'none' }, 'New space: type “> space Work” in the command bar. Dock apps you add inside a space stay in that space.'));
+  box.append(h('div', { class: 'none' }, 'New space: type “> space Work” in the command bar. New project from GitHub: “> project owner/repo”. Dock apps you add inside a space stay in that space.'));
   return box;
+}
+function projectRow(x) {
+  const repo = x.repo || {};
+  if (repo.path) {
+    return h('div', { class: 'item', style: 'margin-top:8px' }, icon('folder-git-2'),
+      h('span', { class: 't' }, repo.github || repo.path.split('/').pop()),
+      h('span', { class: 's' }, repo.path.replace(/^\/Users\/[^/]+/, '~')),
+      h('button', { class: 'x', title: 'Unlink project', onclick: () => { post({ kind: 'space-unlink-repo', space: x.id }); toast('Project unlinked'); } }, icon('x')));
+  }
+  const gh = h('input', { class: 'inp wide', placeholder: 'GitHub repo, e.g. byhartvig/velox', spellcheck: 'false' });
+  const dir = h('input', { class: 'inp', placeholder: 'Local folder (optional)', spellcheck: 'false', style: 'width:200px' });
+  const link = () => { if (!gh.value.trim() && !dir.value.trim()) return; post({ kind: 'space-link-repo', space: x.id, github: gh.value, path: dir.value }); toast(dir.value.trim() ? 'Linking…' : 'Linking — cloning if needed…'); };
+  gh.onkeydown = e => { if (e.key === 'Enter') link(); };
+  return h('div', { class: 'add', style: 'margin-top:8px' }, gh, dir, h('button', { class: 'btn', onclick: link }, icon('folder-git-2'), 'Link project'));
 }
 function dockApps() {
   const arr = get('/dock_apps') || []; const box = h('div', { class: 'list' });

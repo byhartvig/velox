@@ -33,7 +33,7 @@ struct InspectorT3Target {
 struct InspectorSession {
     panel: Option<InspectorPanel>,
     generation: u64,
-    picking: Option<Retained<WKWebView>>,
+    picking: Option<Retained<crate::inspector::FramePicker>>,
     capture: Option<InspectorPick>,
     active_t3: Option<InspectorT3Target>,
     viewport: (Option<f64>, Option<f64>),
@@ -128,7 +128,7 @@ impl BrowserController {
             };
             let (view, navigation) =
                 crate::t3_panel::build(self.mtm, link.url.origin().ascii_serialization(), &store);
-            let panel = crate::dock::AppPanel::private(
+            let panel = crate::dock::AppPanel::t3(
                 self.mtm,
                 &pin.name(),
                 view,
@@ -145,6 +145,8 @@ impl BrowserController {
         if let Some(t3) = &self.t3_panel {
             t3.panel.set_title(&pin.name());
         }
+        self.refresh_t3_branch();
+        self.refresh_project();
         Ok(request)
     }
 
@@ -312,14 +314,21 @@ impl BrowserController {
                 },
                 opaque: !self.config.appearance.liquid_glass,
                 status: self.inspector.status,
+                doc: source.as_ref().map(|source| {
+                    format!(
+                        "{}:{:x}:{}",
+                        source.tab_id, source.web_view, source.document_generation
+                    )
+                }),
+                page: page_url.as_ref().map(crate::inspector::page_path),
             },
         );
     }
 
     fn reset_inspector_capture(&mut self, status: &'static str) {
         self.inspector.generation = self.inspector.generation.wrapping_add(1);
-        if let Some(view) = self.inspector.picking.take() {
-            crate::inspector::cancel_pick(&view, self.mtm);
+        if let Some(picker) = self.inspector.picking.take() {
+            picker.cancel();
         }
         self.inspector.capture = None;
         self.inspector.status = status;
@@ -382,12 +391,20 @@ impl BrowserController {
         if self.inspector.picking.is_some() {
             return;
         }
+        let Some(picker) = self
+            .active_tab_idx()
+            .and_then(|index| self.tabs[index].delegate.as_ref())
+            .and_then(|delegate| delegate.inspector_picker())
+            .map(|picker| picker.retain())
+        else {
+            return;
+        };
         self.reset_inspector_capture("Select an element on the page. Press Escape to cancel.");
         let generation = self.inspector.generation;
-        self.inspector.picking = Some(view.clone());
+        self.inspector.picking = Some(picker.clone());
         let _ = self.window.makeFirstResponder(Some(&view));
         self.render_inspector();
-        crate::inspector::pick(&view, self.mtm, move |raw| {
+        picker.pick(move |capture| {
             with_controller(|c| {
                 if !c.inspector_is_open() || c.inspector.generation != generation {
                     return;
@@ -398,10 +415,7 @@ impl BrowserController {
                     .is_some_and(|(current, _)| current == source)
                 {
                     c.inspector.status = "The page changed. Pick an element again.";
-                } else if let Some(capture) = raw
-                    .as_deref()
-                    .and_then(crate::inspector::Capture::from_picker)
-                {
+                } else if let Some(capture) = capture {
                     c.inspector.capture = Some(InspectorPick {
                         source: source.clone(),
                         capture,
@@ -415,8 +429,64 @@ impl BrowserController {
         });
     }
 
-    fn copy_inspector_to_t3(&mut self, id: &str) {
+    fn inspector_devtools(&mut self, id: u32, op: &str, args: &serde_json::Value) {
+        let Some(panel) = self.inspector.panel.as_ref() else {
+            return;
+        };
+        let panel_view = panel.panel.web_view.clone();
+        let Some((source, view)) = self.current_inspector_source() else {
+            crate::inspector::devtools_reply(
+                &panel_view,
+                id,
+                &Err("Open a loaded web page to inspect it.".into()),
+            );
+            return;
+        };
+        let capture = op == "capture";
+        crate::inspector::devtools(&view, self.mtm, op, args, move |result| {
+            if capture {
+                if let Some(captured) = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|raw| crate::inspector::capture_from_devtools(raw))
+                {
+                    with_controller(|c| c.store_devtools_capture(source, captured));
+                }
+            }
+            crate::inspector::devtools_reply(&panel_view, id, &result);
+        });
+    }
+
+    fn store_devtools_capture(
+        &mut self,
+        source: InspectorSource,
+        capture: crate::inspector::Capture,
+    ) {
+        if !self.inspector_is_open()
+            || self.inspector.picking.is_some()
+            || !self
+                .current_inspector_source()
+                .is_some_and(|(current, _)| current == source)
+        {
+            return;
+        }
+        self.inspector.capture = Some(InspectorPick { source, capture });
+        self.inspector.status = "Element selected. Add context, then choose a T3 thread.";
+        self.render_inspector();
+    }
+
+    fn copy_inspector_to_t3(&mut self, id: &str, context: Option<&str>) {
         let current = self.current_inspector_source().map(|(source, _)| source);
+        let composed = context.and_then(crate::inspector::agent_context);
+        if let Some(handoff) = composed {
+            if current.is_none() {
+                self.render_inspector();
+                self.show_toast("Open a loaded web page first.");
+                return;
+            }
+            self.send_inspector_handoff(id, &handoff, None);
+            return;
+        }
         let Some(pick) = self
             .inspector
             .capture
@@ -428,14 +498,26 @@ impl BrowserController {
             return;
         };
         let handoff = pick.capture.handoff();
-        // New thread or a pinned thread: T3's own prompt link puts the capture in the composer
+        let url = pick.source.url.clone();
+        self.send_inspector_handoff(id, &handoff, Some(&url));
+    }
+
+    /// Sends Inspector context to T3. `page` is the picked element's page; without it the
+    /// text stands alone (the Agent tab and change reviews compose their own context).
+    fn send_inspector_handoff(&mut self, id: &str, handoff: &str, page: Option<&str>) {
+        // New thread or a pinned thread: T3's own prompt link puts it in the composer
         let destination = match id {
             "t3-new" => Some(T3Destination::NewThread),
             id => id.parse().ok().map(T3Destination::Pinned),
         };
         if let Some(destination) = destination {
-            let page = self.tabs.iter().find(|t| t.url == pick.source.url).map(|t| t.title.clone()).unwrap_or_default();
-            let hand = velox_core::workspace::Handoff { url: pick.source.url.clone(), title: page, element: handoff, ..Default::default() };
+            let hand = match page {
+                Some(url) => {
+                    let title = self.tabs.iter().find(|t| t.url == url).map(|t| t.title.clone()).unwrap_or_default();
+                    velox_core::workspace::Handoff { url: url.to_string(), title, element: handoff.to_string(), ..Default::default() }
+                }
+                None => velox_core::workspace::Handoff { note: handoff.to_string(), ..Default::default() },
+            };
             self.send_to_t3(hand, destination);
             self.render_inspector();
             return;
@@ -454,7 +536,7 @@ impl BrowserController {
                 return;
             }
             let target = active.target.clone();
-            copy_then_open_t3(&handoff, copy_review_receipt, || {
+            copy_then_open_t3(handoff, copy_review_receipt, || {
                 self.open_review_t3(&target, &url).is_ok()
             })
         } else {
@@ -463,14 +545,14 @@ impl BrowserController {
             return;
         };
         match opened {
-            Some(true) => self.show_toast("Inspector capture copied. Paste it into the T3 thread."),
+            Some(true) => self.show_toast("Copied for T3. Paste it into the thread."),
             Some(false) => {
                 self.render_inspector();
-                self.show_toast("Inspector capture copied. Could not open the T3 thread.");
+                self.show_toast("Copied for T3. Could not open the thread.");
             }
             None => {
                 self.render_inspector();
-                self.show_toast("Could not copy the Inspector capture");
+                self.show_toast("Could not copy the Inspector context");
             }
         }
     }
@@ -504,7 +586,10 @@ pub fn on_inspector_message(view: &WKWebView, message: crate::inspector::Message
             Message::Close => c.set_side_panel(None),
             Message::ResetViewport => c.set_inspector_viewport(None, None),
             Message::Viewport { width, height } => c.set_inspector_viewport(width, height),
-            Message::CopyToT3 { pin_id } => c.copy_inspector_to_t3(&pin_id),
+            Message::CopyToT3 { pin_id, context } => {
+                c.copy_inspector_to_t3(&pin_id, context.as_deref())
+            }
+            Message::Devtools { id, op, args } => c.inspector_devtools(id, &op, &args),
         }
     });
 }
@@ -559,7 +644,7 @@ mod t3_inspector_tests {
         let message = format!(r#"{{"kind":"copy-to-t3","pinId":"{id}"}}"#);
         assert!(matches!(
             serde_json::from_str::<crate::inspector::Message>(&message).unwrap(),
-            crate::inspector::Message::CopyToT3 { pin_id } if pin_id.parse() == Ok(id)
+            crate::inspector::Message::CopyToT3 { pin_id, .. } if pin_id.parse() == Ok(id)
         ));
         let capture = crate::inspector::Capture::from_picker(
             r#"{

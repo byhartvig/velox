@@ -5,8 +5,8 @@ use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationResponse, WKNavigationResponsePolicy, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKUserScript, WKUserScriptInjectionTime,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use url::Url;
 
@@ -129,13 +129,34 @@ pub fn build(
             super(T3NavigationDelegate::alloc(mtm).set_ivars(origin)),
             init
         ];
-        // Its own configuration and no browser bridges, user scripts or generic UI delegate.
+        // Its own configuration and no browser bridges or generic UI delegate. The only user
+        // script marks the document so the Velox Glass T3 theme drops its own chrome and
+        // background; it reads nothing and sends nothing.
         let config = WKWebViewConfiguration::new(mtm);
         config.setWebsiteDataStore(store);
+        let marker = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(EMBED_MARKER),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+        );
+        config.userContentController().addUserScript(&marker);
         let view =
             WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), CGRect::ZERO, &config);
+        make_transparent(&view);
         view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         (view, delegate)
+    }
+}
+
+const EMBED_MARKER: &str = "(() => { const root = document.documentElement; const mark = () => { if (!root.hasAttribute('data-velox-embed')) root.setAttribute('data-velox-embed', ''); }; mark(); new MutationObserver(mark).observe(root, { attributes: true, attributeFilter: ['data-velox-embed'] }); })();";
+
+/// Lets the glass behind a web view show through where the page has no background.
+pub fn make_transparent(view: &WKWebView) {
+    unsafe {
+        let no = objc2_foundation::NSNumber::new_bool(false);
+        let _: () = msg_send![view, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
+        view.setUnderPageBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
     }
 }
 

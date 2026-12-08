@@ -1,27 +1,93 @@
-return new Promise((resolve) => {
+((startPicker) => {
   'use strict';
 
-  const ACTIVE_KEY = Symbol.for('velox.inspector.picker.active.v1');
-  const TIMEOUT_MS = 60000;
-  const requestedMode = typeof mode === 'string' ? mode : 'pick';
+  const handler = globalThis.webkit?.messageHandlers?.veloxInspectorFrame;
+  if (!handler) return;
 
-  // Cancel any previously active picker session before continuing.
-  try {
-    const existing = globalThis[ACTIVE_KEY];
-    if (existing && typeof existing.cancel === 'function') {
-      existing.cancel();
+  // This world is separate from the page. Rotate the token when restoring a cached
+  // document so a queued command for its previous lifetime cannot arm it.
+  let documentToken = null;
+  let latestSession = 0;
+  let stop = null;
+  let candidate = null;
+
+  function send(kind, session) {
+    handler.postMessage(JSON.stringify({ kind, document: documentToken, session }));
+  }
+
+  function register() {
+    if (documentToken !== null) return;
+    const bytes = crypto.getRandomValues(new Uint32Array(4));
+    documentToken = Array.from(bytes, (n) => n.toString(16).padStart(8, '0')).join('');
+    latestSession = 0;
+    send('register');
+  }
+
+  function stopPicking() {
+    stop?.();
+    stop = null;
+    candidate = null;
+  }
+
+  window.addEventListener('pageshow', (event) => {
+    if (event.isTrusted) register();
+  }, true);
+  window.addEventListener('pagehide', (event) => {
+    if (!event.isTrusted || documentToken === null) return;
+    stopPicking();
+    send('unregister');
+    documentToken = null;
+  }, true);
+
+  globalThis.veloxInspectorPicker = (command, token, session) => {
+    if (documentToken === null || token !== documentToken) return null;
+    if (session < latestSession) return command === 'arm' ? token : null;
+
+    if (command === 'take') {
+      if (session !== latestSession || candidate?.href !== location.href) return null;
+      const data = candidate.data;
+      candidate = null;
+      return data;
     }
-  } catch (_) {}
 
-  if (requestedMode === 'cancel' || requestedMode !== 'pick') {
-    resolve(null);
-    return;
-  }
+    if (command === 'cancel') {
+      latestSession = session;
+      stopPicking();
+      return null;
+    }
 
-  if (typeof document === 'undefined' || !document.documentElement) {
-    resolve(null);
-    return;
-  }
+    if (command === 'arm' && session > latestSession) {
+      latestSession = session;
+      stopPicking();
+      const start = () => {
+        if (token !== documentToken || session !== latestSession || !document.documentElement) return;
+        const href = location.href;
+        stop = startPicker((kind, capture) => {
+          stop = null;
+          if (kind === 'candidate' && href === location.href) {
+            const data = JSON.stringify(capture);
+            if (data.length <= 16384) {
+              candidate = { href, data };
+              send(kind, session);
+              return;
+            }
+          }
+          send('cancel', session);
+        });
+      };
+      if (document.documentElement) start();
+      else {
+        document.addEventListener('DOMContentLoaded', start, { once: true });
+        stop = () => document.removeEventListener('DOMContentLoaded', start);
+      }
+    }
+    // A matching registration is acknowledged even if we were already cancelled.
+    return token;
+  };
+
+  register();
+})((report) => {
+  'use strict';
 
   const ALLOWED_STYLE_PROPS = [
     // Layout & box model
@@ -313,7 +379,6 @@ return new Promise((resolve) => {
 
   let hoveredEl = null;
   let done = false;
-  let timerId = null;
 
   function isOwnOverlay(node) {
     if (!node) return false;
@@ -419,7 +484,7 @@ return new Promise((resolve) => {
   }
 
   function stopEventPropagation(e) {
-    if (done || !e) return;
+    if (done || !e.isTrusted) return;
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
   }
@@ -435,37 +500,39 @@ return new Promise((resolve) => {
     if (typeof e.preventDefault === 'function') e.preventDefault();
     if (typeof e.stopPropagation === 'function') e.stopPropagation();
     if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-    const el = resolveElementFromEvent(e) || hoveredEl;
+    const el = resolveElementFromEvent(e);
     if (!el) {
-      finish(null);
+      finish('cancel');
       return;
     }
     const capture = buildCapture(el);
-    finish(capture);
+    // Lets the DevTools agent in this world reveal the picked element in its tree.
+    try { globalThis.__veloxPicked = new WeakRef(el); } catch (_) {}
+    finish('candidate', capture);
   }
 
   function onContextMenu(e) {
-    if (done) return;
-    if (e) {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (typeof e.stopPropagation === 'function') e.stopPropagation();
-      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-    }
-    finish(null);
+    if (done || !e.isTrusted) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    finish('cancel');
   }
 
   function onKeyDown(e) {
-    if (done || !e) return;
+    if (done || !e.isTrusted) return;
     if (e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopPropagation === 'function') e.stopPropagation();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
-      finish(null);
+      finish('cancel');
     }
   }
 
-  function onPageHide() {
-    finish(null);
+  function onPointerOut(e) {
+    if (e.relatedTarget === null) {
+      hoveredEl = null;
+      updateHighlight(null);
+    }
   }
 
   const eventTarget = typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : document;
@@ -482,7 +549,7 @@ return new Promise((resolve) => {
     [eventTarget, 'keydown', onKeyDown, { capture: true, passive: false }],
     [eventTarget, 'scroll', onViewportChange, { capture: true, passive: true }],
     [eventTarget, 'resize', onViewportChange, { capture: false, passive: true }],
-    [eventTarget, 'pagehide', onPageHide, { capture: false, passive: true }],
+    [eventTarget, 'pointerout', onPointerOut, { capture: true, passive: true }],
   ];
 
   for (let i = 0; i < listeners.length; i++) {
@@ -492,50 +559,16 @@ return new Promise((resolve) => {
     }
   }
 
-  const session = {
-    cancel() {
-      finish(null);
-    },
-  };
-
-  function finish(result) {
+  function finish(kind, capture) {
     if (done) return;
     done = true;
 
-    if (timerId !== null) {
-      clearTimeout(timerId);
-      timerId = null;
+    for (const [target, type, fn, opts] of listeners) {
+      target.removeEventListener(type, fn, opts);
     }
-
-    for (let i = 0; i < listeners.length; i++) {
-      const [target, type, fn, opts] = listeners[i];
-      if (target && typeof target.removeEventListener === 'function') {
-        target.removeEventListener(type, fn, opts);
-      }
-    }
-
-    hoveredEl = null;
-
-    try {
-      if (typeof overlayHost.remove === 'function') {
-        overlayHost.remove();
-      } else if (overlayHost.parentNode && typeof overlayHost.parentNode.removeChild === 'function') {
-        overlayHost.parentNode.removeChild(overlayHost);
-      }
-    } catch (_) {}
-
-    try {
-      if (globalThis[ACTIVE_KEY] === session) {
-        delete globalThis[ACTIVE_KEY];
-      }
-    } catch (_) {}
-
-    resolve(result);
+    overlayHost.remove();
+    if (kind) report(kind, capture);
   }
 
-  try {
-    globalThis[ACTIVE_KEY] = session;
-  } catch (_) {}
-
-  timerId = setTimeout(() => finish(null), TIMEOUT_MS);
+  return () => finish();
 });

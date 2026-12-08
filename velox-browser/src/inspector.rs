@@ -8,9 +8,9 @@ use objc2_foundation::{
     NSURLRequest,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask,
-    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKScriptMessage,
+    WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -19,16 +19,17 @@ use url::Url;
 const SCHEME: &str = "velox-inspector";
 const PANEL_URL: &str = "velox-inspector://panel/index.html";
 const HTML: &str = include_str!("../assets/inspector.html");
-const PICKER: &str = include_str!("../assets/inspector_picker.js");
+const PAGE_HELPER: &str = include_str!("../assets/inspector_page.js");
 const MAX_CAPTURE_BYTES: usize = 16_384;
+const MAX_PANEL_MESSAGE: usize = 65_536;
+const MAX_DEVTOOLS_REPLY: usize = 4 * 1024 * 1024;
+const MAX_CONTEXT_BYTES: usize = 60_000;
 
-const _: () = {
-    assert!(!HTML.is_empty(), "Inspector panel must contain HTML");
-    assert!(
-        !PICKER.is_empty(),
-        "Inspector picker must contain JavaScript"
-    );
-};
+const _: () = assert!(!HTML.is_empty(), "Inspector panel must contain HTML");
+
+#[path = "inspector_frames.rs"]
+mod frames;
+pub use frames::FramePicker;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -48,6 +49,16 @@ pub enum Message {
     CopyToT3 {
         #[serde(rename = "pinId")]
         pin_id: String,
+        /// Context composed and reviewed by the user in the Agent tab.
+        #[serde(default)]
+        context: Option<String>,
+    },
+    /// DevTools request from the panel, answered through `window.veloxDevtoolsReply`.
+    Devtools {
+        id: u32,
+        op: String,
+        #[serde(default)]
+        args: serde_json::Value,
     },
 }
 
@@ -96,6 +107,8 @@ pub struct Capture {
     styles: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     react_component: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    in_frame: bool,
 }
 
 impl Capture {
@@ -273,6 +286,20 @@ pub struct State<'a> {
     pub theme: &'a str,
     pub opaque: bool,
     pub status: &'a str,
+    /// Changes whenever the inspected document changes, so the panel reloads its tree.
+    pub doc: Option<String>,
+    /// Origin and path of the inspected page, without query or fragment.
+    pub page: Option<String>,
+}
+
+/// Origin and path for the panel and agent handoff: no credentials, query or fragment.
+pub fn page_path(url: &Url) -> String {
+    let mut url = url.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
 }
 
 fn serialize_host<S: Serializer>(url: &Option<&Url>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -303,7 +330,7 @@ define_class!(
                 let Some(raw) = body.downcast_ref::<NSString>() else {
                     return;
                 };
-                if raw.length() > 1024 {
+                if raw.length() > MAX_PANEL_MESSAGE {
                     return;
                 }
                 serde_json::from_str(&raw.to_string())
@@ -417,43 +444,134 @@ pub fn render(view: &WKWebView, state: &State<'_>) {
     }
 }
 
-pub fn pick(view: &WKWebView, mtm: MainThreadMarker, callback: impl Fn(Option<String>) + 'static) {
-    // Capture at most one bounded JSON value. The named world keeps this code and its
-    // intrinsics separate from scripts on the inspected page.
-    let script = format!(
-        "const start = location.href;\nlet clicked = false;\nconst confirm = (event) => {{ clicked = event.isTrusted; }};\nwindow.addEventListener('click', confirm, true);\ntry {{\nconst value = await (async (mode) => {{\n{PICKER}\n}})('pick');\nif (!clicked || location.href !== start) return null;\nconst data = JSON.stringify(value);\nreturn data && data.length <= {MAX_CAPTURE_BYTES} ? data : null;\n}} finally {{ window.removeEventListener('click', confirm, true); }}",
-    );
-    in_picker_world(view, mtm, &script, callback);
+/// Operations served by `inspector_devtools.js` in the isolated picker world.
+const ISOLATED_OPS: &[&str] = &[
+    "root",
+    "children",
+    "reveal",
+    "reveal-picked",
+    "reveal-marked",
+    "highlight",
+    "unhighlight",
+    "select",
+    "styles",
+    "computed",
+    "capture",
+    "set-style",
+    "set-attr",
+    "set-text",
+    "remove-node",
+    "toggle-hidden",
+    "scroll-into-view",
+    "mark-selected",
+    "outer-html",
+    "search",
+    "responsive",
+    "network",
+];
+
+/// Operations that need the page's own JavaScript world (React fibers, console).
+const PAGE_OPS: &[&str] = &[
+    "console-install",
+    "console-drain",
+    "console-clear",
+    "react-tree",
+    "react-inspect",
+    "react-rect",
+    "react-mark",
+];
+
+fn devtools_script(op: &str, args: &serde_json::Value) -> Option<(String, bool)> {
+    let op_json = serde_json::to_string(op).ok()?;
+    let args_json = serde_json::to_string(args).ok()?;
+    if ISOLATED_OPS.contains(&op) {
+        return Some((
+            format!(
+                "const r = typeof globalThis.veloxDevtools === 'function' ? globalThis.veloxDevtools({op_json}, {args_json}) : {{ error: 'Reload the page to inspect it.' }};\nreturn JSON.stringify(r);"
+            ),
+            false,
+        ));
+    }
+    let helper = format!("const __velox = (() => {{\n{PAGE_HELPER}\n}})();\n");
+    if PAGE_OPS.contains(&op) {
+        return Some((
+            format!(
+                "{helper}try {{ return JSON.stringify({{ ok: await __velox.run({op_json}, {args_json}) }}); }} catch (e) {{ return JSON.stringify({{ error: String((e && e.message) || e) }}); }}"
+            ),
+            true,
+        ));
+    }
+    if op == "eval" {
+        let code = args.get("code")?.as_str()?;
+        if code.len() > 50_000 {
+            return None;
+        }
+        let tail = args
+            .get("tail")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.trim().is_empty() && t.len() <= 50_000);
+        let body = if let Some(tail) = tail {
+            // Statements followed by a final expression, like a console.
+            format!("{code}\nreturn ({tail}\n);")
+        } else if args.get("mode").and_then(|m| m.as_str()) == Some("stmt") {
+            format!("{code}\n")
+        } else {
+            format!("return ({code}\n);")
+        };
+        return Some((
+            format!(
+                "{helper}const __sel = document.querySelector('[data-velox-sel]');\nif (__sel) __sel.removeAttribute('data-velox-sel');\nlet __v;\ntry {{ __v = await (async ($0, $, $$) => {{\n{body}\n}})(__sel, typeof window.$ === 'function' ? window.$ : (s) => document.querySelector(s), typeof window.$$ === 'function' ? window.$$ : (s) => Array.from(document.querySelectorAll(s))); }} catch (e) {{ return JSON.stringify({{ ok: {{ thrown: true, value: __velox.preview(e, 2) }} }}); }}\nreturn JSON.stringify({{ ok: {{ value: __velox.preview(__v, 2), type: __v === null ? 'null' : typeof __v }} }});"
+            ),
+            true,
+        ));
+    }
+    None
 }
 
-pub fn cancel_pick(view: &WKWebView, mtm: MainThreadMarker) {
-    in_picker_world(
-        view,
-        mtm,
-        &format!("return (async (mode) => {{\n{PICKER}\n}})('cancel');"),
-        |_| {},
-    );
-}
-
-fn in_picker_world(
+/// Runs a DevTools operation in the inspected page's main frame.
+pub fn devtools(
     view: &WKWebView,
     mtm: MainThreadMarker,
-    script: &str,
-    callback: impl Fn(Option<String>) + 'static,
+    op: &str,
+    args: &serde_json::Value,
+    reply: impl FnOnce(Result<String, String>) + 'static,
 ) {
+    let Some((script, page_world)) = devtools_script(op, args) else {
+        reply(Err("Unsupported request.".into()));
+        return;
+    };
+    let reply = std::cell::RefCell::new(Some(reply));
     let block = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+        let Some(reply) = reply.borrow_mut().take() else {
+            return;
+        };
+        if let Some(error) = unsafe { error.as_ref() } {
+            let info = error.userInfo();
+            let message = info
+                .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+                .and_then(|value| value.downcast::<NSString>().ok())
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| error.localizedDescription().to_string());
+            reply(Err(message));
+            return;
+        }
         let text = unsafe { result.as_ref() }
-            .filter(|_| error.is_null())
             .and_then(|object| object.downcast_ref::<NSString>())
-            .map(ToString::to_string)
-            .filter(|raw| raw.len() <= MAX_CAPTURE_BYTES);
-        callback(text);
+            .map(ToString::to_string);
+        match text {
+            Some(text) if text.len() <= MAX_DEVTOOLS_REPLY => reply(Ok(text)),
+            Some(_) => reply(Err("The result is too large to show.".into())),
+            None => reply(Ok("null".into())),
+        }
     });
     unsafe {
-        let world =
-            WKContentWorld::worldWithName(&NSString::from_str("Velox Inspector Picker"), mtm);
+        let world = if page_world {
+            WKContentWorld::pageWorld(mtm)
+        } else {
+            WKContentWorld::worldWithName(&NSString::from_str("Velox Inspector Picker"), mtm)
+        };
         view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-            &NSString::from_str(script),
+            &NSString::from_str(&script),
             None,
             None,
             &world,
@@ -462,9 +580,83 @@ fn in_picker_world(
     }
 }
 
+pub fn devtools_reply(panel: &WKWebView, id: u32, result: &Result<String, String>) {
+    let (ok, payload) = match result {
+        Ok(text) => (true, text.as_str()),
+        Err(error) => (false, error.as_str()),
+    };
+    if let Ok(payload) = serde_json::to_string(payload) {
+        crate::webview::run_js_void(
+            panel,
+            &format!("window.veloxDevtoolsReply?.({id}, {ok}, {payload})"),
+        );
+    }
+}
+
+/// Extracts a validated capture from a DevTools `capture` reply.
+pub fn capture_from_devtools(raw: &str) -> Option<Capture> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    Capture::from_picker(&value.get("ok")?.to_string())
+}
+
+/// Context text the user composed and reviewed in the Agent tab.
+pub fn agent_context(text: &str) -> Option<String> {
+    let cleaned: String = text
+        .chars()
+        .filter(|c| {
+            (!c.is_control() || matches!(c, '\n' | '\t'))
+                && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.len().min(MAX_CONTEXT_BYTES);
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!("Velox Inspector — page context\n\n{}", &trimmed[..end]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devtools_requests_route_to_the_right_world() {
+        let args = serde_json::json!({ "id": 3 });
+        let (script, page) = devtools_script("select", &args).unwrap();
+        assert!(!page);
+        assert!(script.contains(r#"veloxDevtools("select", {"id":3})"#));
+        let (script, page) = devtools_script("react-tree", &args).unwrap();
+        assert!(page && script.contains("__velox.run(\"react-tree\""));
+        // Unknown operations and quoting tricks never reach the page.
+        assert!(devtools_script("'); alert(1); ('", &args).is_none());
+        assert!(devtools_script("eval", &serde_json::json!({})).is_none());
+        let (script, page) =
+            devtools_script("eval", &serde_json::json!({ "code": "a; b", "tail": "c" })).unwrap();
+        assert!(page && script.contains("a; b\nreturn (c\n);"));
+    }
+
+    #[test]
+    fn agent_context_is_cleaned_and_bounded() {
+        assert!(agent_context(" \n ").is_none());
+        let text = agent_context("Fix it\u{202e}\u{0007}\n## Page").unwrap();
+        assert!(text.starts_with("Velox Inspector — page context\n\nFix it\n## Page"));
+        let long = agent_context(&"é".repeat(MAX_CONTEXT_BYTES)).unwrap();
+        assert!(long.len() <= MAX_CONTEXT_BYTES + 64);
+    }
+
+    #[test]
+    fn devtools_messages_parse() {
+        let message: Message =
+            serde_json::from_str(r#"{"kind":"devtools","id":7,"op":"root"}"#).unwrap();
+        assert!(matches!(message, Message::Devtools { id: 7, ref op, .. } if op == "root"));
+        let message: Message =
+            serde_json::from_str(r#"{"kind":"copy-to-t3","pinId":"1","context":"x"}"#).unwrap();
+        assert!(matches!(message, Message::CopyToT3 { context: Some(_), .. }));
+    }
 
     #[test]
     fn active_t3_target_uses_the_pin_bridge_with_an_opaque_default() {
@@ -489,6 +681,8 @@ mod tests {
             theme: "light",
             opaque: false,
             status: "",
+            doc: None,
+            page: None,
         };
         let payload = serde_json::to_value(&state).unwrap();
         assert_eq!(payload["selectedPinId"], active_id);
@@ -497,7 +691,7 @@ mod tests {
         let message = serde_json::json!({ "kind": "copy-to-t3", "pinId": active_id });
         assert!(matches!(
             serde_json::from_value::<Message>(message).unwrap(),
-            Message::CopyToT3 { pin_id } if pin_id == active_id && pin_id.parse::<i64>().is_err()
+            Message::CopyToT3 { pin_id, .. } if pin_id == active_id && pin_id.parse::<i64>().is_err()
         ));
 
         state.pins.remove(0);
@@ -524,6 +718,8 @@ mod tests {
             theme: "light",
             opaque: false,
             status: "",
+            doc: None,
+            page: None,
         };
         let unavailable = serde_json::to_value(&state).unwrap();
         assert_eq!(unavailable["picking"], false);
@@ -539,6 +735,7 @@ mod tests {
             Size::from_webview(CGSize::new(700.0, 550.0), CGSize::new(650.0, 500.0), 1.25);
         let available = serde_json::to_value(&state).unwrap();
         assert_eq!(available["host"], "example.test");
+        assert_eq!(page_path(&url), "https://example.test:8443/path");
         assert_eq!(available["picking"], true);
         assert!(available["security"]["signals"].is_array());
         assert_eq!(
@@ -597,5 +794,10 @@ mod tests {
         assert!(!handoff.contains("credential"));
         assert!(!handoff.contains("private content"));
         assert!(!handoff.contains("secret"));
+        assert!(!handoff.contains("inFrame"));
+
+        let mut frame_capture = Capture::from_picker(raw).unwrap();
+        frame_capture.in_frame = true;
+        assert!(frame_capture.handoff().contains("\"inFrame\": true"));
     }
 }

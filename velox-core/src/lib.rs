@@ -2,6 +2,7 @@ pub mod ai_cli;
 pub mod ai_usage;
 pub mod config;
 pub mod focus_mods;
+pub mod git;
 pub mod site_mods;
 pub mod ipc;
 pub mod memory;

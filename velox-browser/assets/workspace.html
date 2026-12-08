@@ -104,7 +104,7 @@ function render(st) {
   name.addEventListener('keydown', e => { if (e.key === 'Enter') name.blur(); if (e.key === 'Escape') { name.value = w.name; name.blur(); } });
   name.addEventListener('change', () => name.value.trim() && set('name', name.value.trim()));
   const open = (u) => e => { e.preventDefault(); post({ kind: 'open', url: u, newTab: true }); };
-  const bits = [w.t3_repo || null, w.dev_url ? h('a', { href: '#', onclick: open(w.dev_url) }, host(w.dev_url)) : null,
+  const bits = [w.t3_project || null, w.dev_url ? h('a', { href: '#', onclick: open(w.dev_url) }, host(w.dev_url)) : null,
     ...(w.links || []).map(l => h('a', { href: '#', title: l.url, onclick: open(l.url) }, l.name))].filter(Boolean);
   const sub = h('p', { class: 'sub' });
   bits.forEach((b, i) => { if (i) sub.append(' · '); sub.append(b); });
@@ -141,7 +141,7 @@ function render(st) {
   root.append(list);
 
   // Setup, folded once T3 knows the project
-  if (setupOpen === null) setupOpen = !w.t3_repo || !t3.origin;
+  if (setupOpen === null) setupOpen = !w.t3_project || !t3.origin;
   const fold = h('button', { class: 'fold' + (setupOpen ? ' open' : ''), onclick: () => { setupOpen = !setupOpen; render(S); } }, icon('chevron-right'), 'Setup');
   root.append(fold);
   if (!setupOpen) return;
@@ -160,7 +160,7 @@ function render(st) {
   root.append(h('div', { class: 'rows' },
     h('div', { class: 'row' }, h('label', {}, 'Repo folder'), h('div', { class: 'field' }, input(w.repo, '~/code/my-app', v => set('repo', v)), tb('Choose…', () => post({ kind: 'choose-repo' })))),
     h('div', { class: 'row' }, h('label', {}, 'Dev server'), h('div', { class: 'field' }, input(w.dev_url, 'http://localhost:3000', v => set('dev_url', v)))),
-    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', { class: 'field' }, input(w.t3_repo, 'owner/repo', v => set('t3_repo', v)), tb('Detect', () => post({ kind: 't3-detect' })))),
+    h('div', { class: 'row' }, h('label', {}, 'T3 project'), h('div', { class: 'field' }, input(w.t3_repo, w.github || 'owner/repo', v => set('t3_repo', v)), tb('Detect', () => post({ kind: 't3-detect' })))),
     h('div', { class: 'row' }, h('label', {}, 'Agent'), h('div', { class: 'field' }, agent, model)),
     h('div', { class: 'row' }, h('label', {}, 'T3 server'), h('div', { class: 'field' },
       h('input', { value: t3.origin || '', placeholder: 'Not connected', readonly: '', tabindex: '-1' }),

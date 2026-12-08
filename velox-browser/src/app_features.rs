@@ -686,6 +686,7 @@ impl BrowserController {
         }
         self.config.current_space = space_id.to_string();
         let _ = self.config.save(&velox_core::config_path());
+        self.refresh_project();
         self.active_tab_id = None;
         for id in leaving {
             self.hibernate_tab(&id);
@@ -983,6 +984,7 @@ impl BrowserController {
             ("New T3 thread from this page", "cmd:t3-new:", "messages-square"),
             ("Comment on this page", "cmd:comment", "message-circle"),
             ("Workspace notes", "cmd:space-notes", "notebook-pen"),
+            ("Changes in this project", "cmd:changes", "git-compare"),
         ]
         .into_iter()
         .map(|(t, c, i)| (t.to_string(), c.to_string(), i))
@@ -1030,6 +1032,25 @@ impl BrowserController {
             }
             out.splice(0..0, t3);
         }
+        if let Some(repo) = q.strip_prefix("project ").map(str::trim).filter(|n| !n.is_empty()) {
+            if let Some(slug) = velox_core::git::parse_github(repo) {
+                out.insert(0, Suggestion {
+                    title: format!("Open project {slug}"),
+                    detail: "GitHub · clones if needed".into(),
+                    target: format!("cmd:project:{slug}"),
+                    icon: None,
+                    lucide: "folder-git-2",
+                });
+            }
+        } else if q.is_empty() || "project".starts_with(&q) || q.starts_with("pro") {
+            out.push(Suggestion {
+                title: "New project from GitHub… (type “> project owner/repo”)".into(),
+                detail: String::new(),
+                target: "cmd:noop".into(),
+                icon: None,
+                lucide: "folder-git-2",
+            });
+        }
         let workspace_name = raw_after("workspace ").or_else(|| raw_after("space "));
         if let Some(name) = workspace_name.map(str::trim).filter(|n| !n.is_empty()) {
             out.insert(
@@ -1065,6 +1086,11 @@ impl BrowserController {
         let active = self.active_tab_id.clone();
         match cmd {
             "inspect" => self.open_inspector(),
+            "changes" => self.open_changes(),
+            cmd if cmd.starts_with("project:") => {
+                let repo = cmd["project:".len()..].to_string();
+                self.create_project_space(&repo);
+            }
             cmd if cmd.starts_with("t3-open:") => {
                 if let Ok(id) = cmd["t3-open:".len()..].parse() {
                     self.open_t3_pin(id);
@@ -1813,18 +1839,22 @@ impl BrowserController {
         if let Some(bl) = self.blocklist.as_ref() {
             unsafe {
                 let ucc = wv.configuration().userContentController();
-                if allowed && !lifted {
-                    ucc.removeContentRuleList(bl);
-                    if let Some(r) = self.content_rules.as_ref() {
-                        ucc.removeContentRuleList(r);
+                let popup_content = t.delegate.as_ref().and_then(|d| d.popup_content());
+                if allowed != lifted {
+                    for controller in std::iter::once(&*ucc).chain(popup_content) {
+                        for rules in std::iter::once(bl).chain(self.content_rules.as_ref()) {
+                            if allowed {
+                                controller.removeContentRuleList(rules);
+                            } else {
+                                controller.addContentRuleList(rules);
+                            }
+                        }
                     }
-                    self.unblocked_tabs.insert(tab_id.to_string());
-                } else if !allowed && lifted {
-                    ucc.addContentRuleList(bl);
-                    if let Some(r) = self.content_rules.as_ref() {
-                        ucc.addContentRuleList(r);
+                    if allowed {
+                        self.unblocked_tabs.insert(tab_id.to_string());
+                    } else {
+                        self.unblocked_tabs.remove(tab_id);
                     }
-                    self.unblocked_tabs.remove(tab_id);
                 }
             }
         }
@@ -1863,7 +1893,7 @@ impl BrowserController {
                 color: "#52525B".into(),
                 icon: "venetian-mask".into(),
                 ai_context: String::new(),
-                repo: String::new(),
+                repo: Default::default(),
                 dev_url: String::new(),
                 links: Vec::new(),
                 t3_repo: String::new(),
@@ -2610,6 +2640,27 @@ pub fn on_settings_message(_wv: &WKWebView, json: &str) {
             let path = v["path"].as_str().unwrap_or("").to_string();
             let value = v["value"].clone();
             with_controller(|c| c.apply_settings_change(&path, value));
+        }
+        "space-link-repo" => {
+            let id = v["space"].as_str().unwrap_or("").to_string();
+            let github = v["github"].as_str().unwrap_or("").chars().take(300).collect::<String>();
+            let path = v["path"].as_str().unwrap_or("").chars().take(1000).collect::<String>();
+            with_controller(|c| {
+                if c.config.spaces.iter().any(|s| s.id == id && s.id != "private") {
+                    c.link_space_repo(id, github, path);
+                }
+            });
+        }
+        "space-unlink-repo" => {
+            let id = v["space"].as_str().unwrap_or("").to_string();
+            with_controller(|c| {
+                if let Some(space) = c.config.spaces.iter_mut().find(|s| s.id == id) {
+                    space.repo = Default::default();
+                    let _ = c.config.save(&velox_core::config_path());
+                }
+                c.push_settings_state();
+                c.refresh_project();
+            });
         }
         "settings-clear-history" => {
             with_controller(|c| {

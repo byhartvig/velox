@@ -279,7 +279,7 @@ impl BrowserController {
         let since = live.iter().filter(|b| b.thread_id.is_none()).map(|b| b.created_at).min().map(|t| (t - 10) * 1000).unwrap_or(0);
         let project = self
             .current_workspace()
-            .and_then(|ws| cm::project_hint(&ws.t3_repo, &ws.repo))
+            .and_then(|ws| cm::project_hint(&velox_core::workspace::t3_project(&ws), &ws.repo.path))
             .unwrap_or_default();
         let args = serde_json::json!({ "ids": ids, "since": since, "project": project }).to_string();
         self.comments.generation = self.comments.generation.wrapping_add(1);
@@ -338,7 +338,7 @@ impl BrowserController {
         let mut workspaces: Vec<String> = live.iter().map(|b| b.workspace.clone()).collect();
         workspaces.dedup();
         for w in workspaces {
-            let hint = self.config.spaces.iter().find(|s| s.id == w).and_then(|s| cm::project_hint(&s.t3_repo, &s.repo));
+            let hint = self.config.spaces.iter().find(|s| s.id == w).and_then(|s| cm::project_hint(&velox_core::workspace::t3_project(s), &s.repo.path));
             let mine: Vec<cm::Batch> = live.iter().filter(|b| b.workspace == w).cloned().collect();
             for (batch, thread) in cm::bind(&mine, &self.comments.states, hint.as_deref()) {
                 let _ = self.storage.bind_batch(batch, &thread);

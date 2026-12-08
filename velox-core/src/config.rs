@@ -184,11 +184,11 @@ pub struct AppearanceConfig {
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Light,
+            theme: ThemeMode::Dark,
             accent_hex: "#0066FF".to_string(),
             top_bar_density: TopBarDensity::Comfortable,
             liquid_glass: true,
-            glass_opacity: 0.90,
+            glass_opacity: 0.72,
             default_zoom: 1.0,
             show_ram_badge: false,
             show_nav_buttons: false,
@@ -424,17 +424,18 @@ pub struct SpaceConfig {
     /// Notes the assistant gets with every question in this space (project, stack, tone…)
     #[serde(default)]
     pub ai_context: String,
-    /// Local project folder agents work in (absolute path, may start with `~/`)
-    #[serde(default)]
-    pub repo: String,
+    /// The project this space is about: a GitHub repo and its local checkout.
+    /// Older configs stored just the folder as a string; that still loads.
+    #[serde(default, deserialize_with = "space_repo_compat")]
+    pub repo: SpaceRepo,
     /// The project's local dev server (e.g. `http://localhost:3000`)
     #[serde(default)]
     pub dev_url: String,
     /// Pinned project resources: docs, dashboards, staging, the issue tracker…
     #[serde(default)]
     pub links: Vec<WorkspaceLink>,
-    /// The repository T3 Code knows this project by (`owner/name` on GitHub, else its URL).
-    /// Prompt links open their draft in the T3 project for this repository.
+    /// Overrides the repository T3 Code knows this project by (`owner/name` on GitHub, else
+    /// its URL). Empty uses `repo.github`. Prompt links open their draft in that T3 project.
     #[serde(default)]
     pub t3_repo: String,
     /// T3 provider for new threads (`claude`, `codex`, `cursor`…); empty uses T3's default
@@ -449,6 +450,35 @@ pub struct SpaceConfig {
 pub struct WorkspaceLink {
     pub name: String,
     pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SpaceRepo {
+    /// `owner/name` on GitHub (may be empty for a local-only repo)
+    pub github: String,
+    /// Absolute path of the local checkout
+    pub path: String,
+}
+
+/// Accepts `repo = { github, path }` and the older `repo = "~/code/app"`.
+fn space_repo_compat<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SpaceRepo, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Folder(String),
+        Repo(SpaceRepo),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Folder(path) => SpaceRepo { github: String::new(), path },
+        Either::Repo(repo) => repo,
+    })
+}
+
+impl SpaceRepo {
+    pub fn is_set(&self) -> bool {
+        !self.path.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -468,7 +498,7 @@ pub fn default_spaces() -> Vec<SpaceConfig> {
         color: "#0066FF".into(),
         icon: "house".into(),
         ai_context: String::new(),
-        repo: String::new(),
+        repo: SpaceRepo::default(),
         dev_url: String::new(),
         links: Vec::new(),
         t3_repo: String::new(),
@@ -649,5 +679,20 @@ mod tests {
             cfg.resolve_omnibox_input("rust"),
             "https://search.brave.com/search?q=rust"
         );
+    }
+}
+
+#[cfg(test)]
+mod space_repo_tests {
+    use super::*;
+
+    #[test]
+    fn older_string_repo_still_loads() {
+        let old: SpaceConfig = toml::from_str("id = \"a\"\nname = \"A\"\ncolor = \"#fff\"\nicon = \"house\"\nrepo = \"~/code/app\"\n").unwrap();
+        assert_eq!(old.repo, SpaceRepo { github: String::new(), path: "~/code/app".into() });
+        let new: SpaceConfig = toml::from_str("id = \"a\"\nname = \"A\"\ncolor = \"#fff\"\nicon = \"house\"\n[repo]\ngithub = \"acme/app\"\npath = \"/x\"\n").unwrap();
+        assert_eq!(new.repo.github, "acme/app");
+        let none: SpaceConfig = toml::from_str("id = \"a\"\nname = \"A\"\ncolor = \"#fff\"\nicon = \"house\"\n").unwrap();
+        assert!(!none.repo.is_set());
     }
 }
