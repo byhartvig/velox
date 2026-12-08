@@ -240,7 +240,11 @@ pub fn handoff(comments: &[Comment], url: &str, title: &str) -> Handoff {
             note.push_str(&format!("\n   On: {} `{}`", c.label, c.selector));
         }
     }
-    note.push_str("\n\nWhen you're done, say briefly what you changed. Velox reloads the page to check.");
+    note.push_str(
+        "\n\nThe person left these comments while looking at the page, so a point is done when it looks right there, \
+         not only in the code. If a point is unclear or conflicts with another, make the reasonable call and say which. \
+         When you finish, list what you changed per point: Velox then reloads the page and shows the person a before and after.",
+    );
     Handoff { note, url: url.to_string(), title: title.to_string(), ..Handoff::default() }
 }
 

@@ -66,7 +66,7 @@ fn main() {
                         "version": env!("CARGO_PKG_VERSION")
                     },
                     "instructions": format!(
-                        "Velox is the person's browser, organized into workspaces (one per project). {} \
+                        "Velox is the person's browser. {} \
                          Workspace tools default to {}.",
                         velox_core::workspace::AGENT_GUIDE,
                         default_workspace().map(|w| format!("workspace {w}")).unwrap_or_else(|| "the workspace open in the browser".into())
@@ -567,10 +567,27 @@ fn tool_definitions() -> Value {
         }
     ]);
     if let (Some(list), Value::Array(rest)) = (tools.as_array_mut(), browser_tool_definitions()) {
-        list.extend(rest);
+        let all = std::env::var_os("VELOX_MCP_ALL_TOOLS").is_some();
+        list.extend(rest.into_iter().filter(|t| all || !t["name"].as_str().is_some_and(|n| NARROW_TOOLS.contains(&n))));
     }
     tools
 }
+
+/// Tools that drive one piece of Velox's own UI or memory housekeeping. They overlap with
+/// `run_command` and `activate_tab`, and an agent working on a project never needs them, so
+/// they stay callable but are only listed with VELOX_MCP_ALL_TOOLS set (for testing Velox itself).
+const NARROW_TOOLS: &[&str] = &[
+    "hibernate_tab",
+    "hibernate_inactive",
+    "wake_tab",
+    "tab_switcher",
+    "open_group_editor",
+    "command_bar",
+    "toggle_ai_drawer",
+    "open_settings",
+    "list_popups",
+    "close_popup",
+];
 
 fn browser_tool_definitions() -> Value {
     json!([
@@ -760,7 +777,7 @@ fn browser_tool_definitions() -> Value {
         },
         {
             "name": "get_page_content",
-            "description": "Extract the current tab's URL, title, readable body text, and selection.",
+            "description": "The current (or given) tab's URL, title, readable text and selection. The cheap way to check text, content and errors on a page.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "tab_id": { "type": "string" } }
@@ -768,7 +785,7 @@ fn browser_tool_definitions() -> Value {
         },
         {
             "name": "eval_js",
-            "description": "Evaluate JavaScript in the active (or specified) tab and return its JSON-serialized result.",
+            "description": "Run JavaScript in the active (or given) tab and return its JSON result. For state the page text does not show: computed styles, element sizes, console values.",
             "inputSchema": {
                 "type": "object",
                 "required": ["script"],
@@ -875,7 +892,7 @@ fn browser_tool_definitions() -> Value {
         },
         {
             "name": "capture_screenshot",
-            "description": "Capture a PNG screenshot of the live Velox Browser macOS window to the specified file path.",
+            "description": "Save a PNG of the Velox window to output_path. For layout and visual changes, where text alone cannot tell you it looks right.",
             "inputSchema": {
                 "type": "object",
                 "required": ["output_path"],
