@@ -6,13 +6,13 @@ import vm from 'node:vm';
 const root = new URL('../website/', import.meta.url);
 const html = readFileSync(new URL('index.html', root), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-const source = 'https://github.com/byhartvig/velox#build-from-source';
+const source = '#install';
 const name = 'Velox-0.3.0.dmg';
 const assets = [name, name + '.sha256', 'appcast.xml'].map(name => ({ name, state: 'uploaded', size: 20 }));
 
 async function load(data) {
-  const link = { href: html.match(/id="download" href="([^"]+)"/)[1] };
-  const page = { download: link, status: {} };
+  const link = { cloneNode() { return {...this}; }, href: html.match(/id="download" href="([^"]+)"/)[1] };
+  const page = { download: link, status: {}, installer: {replaceChildren(a) {page.installerLink = a.href;}} };
   const document = {
     getElementById: id => page[id],
     createElement: () => ({}),
@@ -24,7 +24,7 @@ async function load(data) {
 }
 
 test('images are present and the source link works without an installer', async () => {
-  for (const [, file] of html.matchAll(/(?:src|href)="([^":#]+\.(?:png|svg))"/g)) {
+  for (const [, file] of html.matchAll(/(?:src|href|data-image)="([^":#]+\.(?:png|svg|webp|css|js))"/g)) {
     assert.ok(existsSync(new URL(file, root)), file);
   }
   for (const data of [null, {}, {assets: assets.slice(0, 2)}, {prerelease: true, assets},
@@ -38,5 +38,6 @@ test('images are present and the source link works without an installer', async 
 test('a complete release enables matching installer and checksum links', async () => {
   const page = await load({tag_name: 'v0.3.0', assets});
   assert.equal(page.download.href, 'https://github.com/byhartvig/velox/releases/download/v0.3.0/' + name);
+  assert.equal(page.installerLink, page.download.href);
   assert.equal(page.checksum, page.download.href + '.sha256');
 });

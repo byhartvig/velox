@@ -222,3 +222,7 @@ New profiles open in light mode. Welcome and AI Providers use the native Setting
 ## T3 chat switcher
 
 Keep the search launcher above the workspace’s pins, including when the dock already has chats. The 384 × 482 pt popover opens with search focused. Pinned chats come first. Use a checkmark and subtle accent for the current conversation, a neutral background for keyboard selection, and a separate pin button so organizing chats never opens one. Show the project and branch below the title when available.
+
+## Public website
+
+Use a white canvas and system type, with ink #141519 and muted #60636d. Reserve indigo #485ce1 for the active tour item, focus and small indicators. Center the introduction and place the actual browser window above the tour controls. Use the same sample project for the preview and inspector. Keep the setup commands selectable, and show a source build until a full public release provides the installer, matching checksum and appcast. At 650 px and below, show a single description under the three selectors. Respect reduced motion for transitions, scrolling and preview changes.
