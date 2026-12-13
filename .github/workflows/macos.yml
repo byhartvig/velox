@@ -35,7 +35,9 @@ jobs:
           app=target/release/Velox.app
           codesign --verify --deep --strict "$app"
           version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" || "$GITHUB_REF_NAME" == "v$version"-beta.* ]]
+          fi
           zsh scripts/verify_release.sh --local
       - name: Check the beta site
         run: node --test scripts/check_site.mjs

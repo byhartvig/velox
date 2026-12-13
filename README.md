@@ -3,7 +3,7 @@
   <h1>Velox for Mac</h1>
   <p>Browse a project, ask a coding agent for a change, and check the result in one window.</p>
   <p><strong>0.3.0 source beta</strong> · Apple silicon · macOS 14 or later</p>
-  <p><a href="#build-from-source">Build from source</a> · <a href="#connect-your-own-accounts">Connect your accounts</a> · <a href="docs/agent-mcp.md">Browser agent permissions</a></p>
+  <p><a href="https://byhartvig.github.io/velox/">Website</a> · <a href="#build-from-source">Build from source</a> · <a href="#connect-your-own-accounts">Connect your accounts</a> · <a href="docs/agent-mcp.md">Browser agent permissions</a></p>
 </div>
 
 ![Velox with the AI Providers panel open on a fresh profile](website/providers.png)
