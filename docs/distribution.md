@@ -39,9 +39,9 @@ Read [Apple notarization guidance](https://developer.apple.com/documentation/sec
 
 ## GitHub setup
 
-The macOS workflow runs on pushes to main, version tags, pull requests and manual dispatch. It runs the tests and builds an ad-hoc image on a macOS runner. It never uses signing credentials or publishes the local image. Native UI checks run on an interactive Mac.
+The macOS workflow runs on browser changes pushed to main, version tags, pull requests and manual dispatch. It runs the tests and builds an ad-hoc image on a macOS runner. It never uses signing credentials or publishes the local image. Native UI checks run on an interactive Mac.
 
-Before changing repository visibility, review all remote branches, author metadata, Actions logs and history. Enable private vulnerability reporting and Issues in the repository settings. To publish the site, select GitHub Actions under Settings → Pages and manually run **Publish website** on main. The job only runs on the public upstream repository. It deploys the website directory alone. Before a full release the main button links to source instructions.
+Before changing repository visibility, review all remote branches, author metadata, Actions logs and history. Enable private vulnerability reporting and Issues in the repository settings. To publish the site, select GitHub Actions under Settings → Pages and manually run **Publish website** on main. The job only runs on the public upstream repository. Changes to the website on main also trigger a deployment. Only the website directory is published. Before a full release the main button links to source instructions.
 
 ## Publish the verified installer
 

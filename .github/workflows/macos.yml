@@ -2,6 +2,11 @@ name: macOS
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'website/**'
+      - 'design.md'
+      - 'scripts/check_site.mjs'
+      - '.github/workflows/pages.yml'
     tags: ['v*']
   pull_request:
   workflow_dispatch:
