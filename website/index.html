@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Velox — A Mac browser for people who build</title>
+<meta name="description" content="Browse, work with coding agents and review changes in one Mac window. Use your own AI providers.">
+<link rel="icon" href="icon.svg">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#fafafa;color:#151619;font:16px/1.55 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:-.02em}
+main,nav,footer{max-width:1180px;margin:auto;padding:0 6vw}
+nav,footer,.brand{display:flex;align-items:center;justify-content:space-between}
+nav{height:88px}a{color:inherit;text-underline-offset:4px}nav a{text-decoration:none;font-size:14px}nav a:hover{text-decoration:underline}.brand{gap:9px;font-size:20px;font-weight:650;letter-spacing:-.05em}
+header{text-align:center;padding:clamp(46px,8vw,98px) 0 56px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(44px,7vw,87px);letter-spacing:-.07em;font-weight:620;line-height:1.04;text-wrap:balance}
+p{color:#5d6068;text-wrap:pretty}header p{max-width:590px;margin:26px auto 30px;font-size:clamp(17px,2vw,21px)}
+.cta{display:inline-flex;align-items:center;gap:12px;padding:13px 22px;background:#17181b;color:white;font-size:15px;text-decoration:none;font-weight:550;border-radius:12px;transition:background .16s ease-out}.cta:hover{background:#35363a}
+small{display:block;color:#656872;font-size:13px;margin:12px 0}
+figure{margin:0;background:linear-gradient(142deg,#e1e6f4,#eff2f9 52%,#dfe5f3);padding:5% 7% 0;border-radius:22px;overflow:hidden}
+figure img{display:block;width:100%;border-radius:11px 11px 0 0;box-shadow:0 22px 65px #24294325;margin-bottom:-2%}
+section{padding:68px 0;display:grid;grid-template-columns:repeat(3,1fr);gap:38px}h2,h3{letter-spacing:-.04em;font-size:22px;font-weight:600;line-height:1.25;margin-bottom:12px}
+article{border-top:1px solid #0001;padding:40px 0;max-width:760px}article p+p{margin-top:14px}
+footer{padding-block:30px;font-size:14px;color:#5d6068}
+:focus-visible{outline:3px solid #386ae8;outline-offset:5px}
+@media(max-width:680px){section{grid-template-columns:1fr;padding:40px 0;gap:28px}nav{height:72px}figure{padding:4% 4% 0;border-radius:12px}}
+</style></head>
+<body>
+<nav><span class="brand"><img width="35" height="35" alt="" src="icon.svg">Velox</span><a href="#privacy">Privacy</a></nav>
+<main><header><h1>A browser for<br>people who build.</h1>
+<p>Pin a T3 Code conversation beside your project. Point to a bug, ask for a fix and check the result in the same window.</p>
+<a class="cta" id="download" href="https://github.com/byhartvig/velox#build-from-source">Build from source <span aria-hidden="true">↗</span></a>
+<small id="status">Apple silicon · macOS 14 or later · Source beta</small></header>
+<figure><img alt="Velox Settings showing AI providers and optional T3 Code setup" src="providers.png"></figure>
+<section id="beta">
+<div><h2>Bring your own AI</h2><p>Connect an installed tool, use your own API key or run a model on your Mac with Ollama or LM Studio.</p></div>
+<div><h2>Keep your place</h2><p>Group a project’s tabs in a workspace. Return to your split view, preview and pinned conversation.</p></div>
+<div><h2>Review the details</h2><p>Inspect a page element and choose what goes into the draft. Compare desktop and phone layouts before you ship.</p></div>
+</section>
+<article id="privacy"><h2>What leaves your Mac?</h2>
+<p>Velox requires no account. Bookmarks, history and preferences are stored locally. API keys saved in Velox use macOS Keychain. Installed tools manage their own logins.</p>
+<p>When you use AI, your selected provider or tool receives your prompt and the context you choose. This may include page text, workspace notes, search candidates or screenshots. Your provider’s terms and charges apply. API access may be billed separately from chat subscriptions.</p>
+<p>Sites, search engines and enabled integrations receive the requests needed to run their features. Start widgets can contact X and YouTube. Optional usage checks contact AI services. Update checks contact GitHub. This page checks GitHub for a published download.</p>
+<p>The source beta runs on Apple silicon. A signed installer will appear here once it’s available.</p>
+</article></main>
+<footer><a href="https://github.com/byhartvig/velox">Velox on GitHub</a><a href="#download">Back to download</a></footer>
+<script>
+(async()=>{
+ try{
+ const res=await fetch('https://api.github.com/repos/byhartvig/velox/releases/latest',{credentials:'omit'});
+ if(!res.ok)return;
+ const {tag_name:tag,assets,draft,prerelease}=await res.json();
+ if(draft||prerelease||!Array.isArray(assets))return;
+ if(!/^v\d+\.\d+\.\d+$/.test(tag))return;
+ const name='Velox-'+tag.slice(1)+'.dmg';
+ if(![name,name+'.sha256','appcast.xml'].every(file=>assets.some(a=>a.name===file&&a.state==='uploaded'&&a.size>0)))return;
+ const link=document.getElementById('download');
+ link.textContent='Download for Mac ↓';
+ link.href='https://github.com/byhartvig/velox/releases/download/'+tag+'/'+name;
+ document.getElementById('status').textContent=tag+' · Apple silicon · macOS 14 or later';
+ const info=document.querySelector('article p:last-child');
+ const checksum=document.createElement('a');
+ checksum.href=link.href+'.sha256';
+ checksum.textContent='Download SHA-256 checksum';
+ info.replaceChildren(checksum);
+ }catch{}
+})();
+</script></body></html>

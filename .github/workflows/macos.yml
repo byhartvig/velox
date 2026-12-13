@@ -1,0 +1,41 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check tools
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal
+          rustup override set stable
+          rustc --version
+          xcrun --show-sdk-version
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+      - name: Build a local test image
+        run: zsh scripts/package_release.sh --local
+      - name: Verify the app, version and disk image
+        run: |
+          app=target/release/Velox.app
+          codesign --verify --deep --strict "$app"
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          zsh scripts/verify_release.sh --local
+      - name: Check the beta site
+        run: node --test scripts/check_site.mjs
