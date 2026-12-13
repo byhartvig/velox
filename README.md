@@ -2,8 +2,8 @@
   <img src="website/icon.svg" width="82" alt="">
   <h1>Velox for Mac</h1>
   <p>Browse a project, ask a coding agent for a change, and check the result in one window.</p>
-  <p><strong>0.3.0 source beta</strong> · Apple silicon · macOS 14 or later</p>
-  <p><a href="https://byhartvig.github.io/velox/">Website</a> · <a href="#build-from-source">Build from source</a> · <a href="#connect-your-own-accounts">Connect your accounts</a> · <a href="docs/agent-mcp.md">Browser agent permissions</a></p>
+  <p><strong>Velox 0.3.0</strong> · Apple silicon · macOS 14 or later</p>
+  <p><a href="https://byhartvig.github.io/velox/">Website</a> · <a href="https://github.com/byhartvig/velox/releases/download/v0.3.0/Velox-0.3.0.dmg">Download for Mac</a> · <a href="#build-from-source">Build from source</a> · <a href="#connect-your-own-accounts">Connect your accounts</a> · <a href="docs/agent-mcp.md">Browser agent permissions</a></p>
 </div>
 
 ![Velox with the AI Providers panel open on a fresh profile](website/providers.png)
@@ -21,9 +21,13 @@ The bots in the dock show activity from the connected T3 server. Right-click a p
 
 <br clear="right">
 
+## Install on your Mac
+
+[Download Velox 0.3.0](https://github.com/byhartvig/velox/releases/download/v0.3.0/Velox-0.3.0.dmg) for Apple silicon and macOS 14 or later. Open the signed, notarized disk image and drag Velox into Applications. Quit any running copy before upgrading. [Release notes and checksum](https://github.com/byhartvig/velox/releases/tag/v0.3.0)
+
 ## Build from source
 
-The beta is available as source. There is no notarized installer for this version yet. You need an Apple silicon Mac, macOS 14 or later, Xcode Command Line Tools, Python 3 and [stable Rust](https://rustup.rs/) with edition 2024 support.
+You need an Apple silicon Mac, macOS 14 or later, Xcode Command Line Tools, Python 3 and [stable Rust](https://rustup.rs/) with edition 2024 support.
 
 ```sh
 git clone https://github.com/byhartvig/velox.git

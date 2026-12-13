@@ -11,12 +11,12 @@ const name = 'Velox-0.3.0.dmg';
 const assets = [name, name + '.sha256', 'appcast.xml'].map(name => ({ name, state: 'uploaded', size: 20 }));
 
 async function load(data) {
-  const link = { cloneNode() { return {...this}; }, href: html.match(/id="download" href="([^"]+)"/)[1] };
-  const page = { download: link, status: {}, installer: {replaceChildren(a) {page.installerLink = a.href;}} };
+  const link = { href: html.match(/id="download" href="([^"]+)"/)[1] };
+  const page = { download: link, status: {}, installer: {} };
   const document = {
     getElementById: id => page[id],
     createElement: () => ({}),
-    querySelector: () => ({ replaceChildren: a => { page.checksum = a.href; } })
+    querySelector: selector => selector === "#installer a" ? page.installer : ({ replaceChildren: a => { page.checksum = a.href; } })
   };
   const fetch = async () => ({ ok: !!data, json: async () => data });
   await vm.runInNewContext(script, { document, fetch });
@@ -38,6 +38,6 @@ test('images are present and the source link works without an installer', async 
 test('a complete release enables matching installer and checksum links', async () => {
   const page = await load({tag_name: 'v0.3.0', assets});
   assert.equal(page.download.href, 'https://github.com/byhartvig/velox/releases/download/v0.3.0/' + name);
-  assert.equal(page.installerLink, page.download.href);
+  assert.equal(page.installer.href, page.download.href);
   assert.equal(page.checksum, page.download.href + '.sha256');
 });
