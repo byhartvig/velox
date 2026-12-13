@@ -31,13 +31,13 @@ if [[ "$mode" == --public ]]; then
   echo "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27  $sp/source.tar.xz" | shasum -a 256 -c -
   tar xf "$sp/source.tar.xz" -C "$sp"
   account=dev.velox.browser
-  "$sp/bin/generate_keys" --account "$account"
   key=$("$sp/bin/generate_keys" --account "$account" -p)
-  [[ -n "$key" ]] || exit 1
+  [[ "$key" == 'MyFt8/J8Zihu4OIUS3AmW0sinkrLWbdgQFIB2fwlfhA=' ]] || { echo "Wrong Velox update signing key"; exit 1; }
   plist="$app/Contents/Info.plist"
   plutil -insert SUPublicEDKey -string "$key" "$plist"
   plutil -insert SUFeedURL -string 'https://github.com/byhartvig/velox/releases/latest/download/appcast.xml' "$plist"
-  plutil -insert SUEnableAutomaticChecks -bool NO "$plist"
+  plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+  plutil -insert SUAutomaticallyUpdate -bool YES "$plist"
   plutil -insert SUAllowsAutomaticUpdates -bool YES "$plist"
   fw="$app/Contents/Frameworks/Sparkle.framework"
   mkdir -p "$app/Contents/Frameworks"

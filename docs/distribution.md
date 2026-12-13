@@ -31,7 +31,7 @@ The local DMG is ad-hoc signed for testing. The script stages only Velox.app and
 
 1. Confirm the repository and release assets are publicly readable. The site and updater use byhartvig/velox. Use a separate public releases repository and update those references if the source remains private.
 2. Install a Developer ID Application identity and store a notarytool profile in Keychain. Set VELOX_IDENTITY and VELOX_NOTARY_PROFILE to their names. Set the workspace version in Cargo.toml and increment CFBundleVersion in scripts/bundle_app.sh for each update. The bundle reads the short version from the workspace.
-3. Run `zsh scripts/package_release.sh --public`. It downloads the pinned Sparkle archive, verifies its digest, creates or reuses the dev.velox.browser Ed25519 key in Keychain, signs the components with the hardened runtime, submits the DMG to Apple, staples the ticket and generates the signed update feed. Retain the signing key securely for future updates.
+3. Run `zsh scripts/package_release.sh --public`. It downloads the pinned Sparkle archive, verifies its digest, checks the existing dev.velox.browser Ed25519 key in Keychain, signs the components with the hardened runtime, submits the DMG to Apple, staples the ticket and generates the signed update feed. Retain the signing key securely for future updates.
 4. Run `zsh scripts/verify_release.sh --public` to check the mounted installer, Gatekeeper, the stapled ticket and the matching signed feed entry. Verify clean installs, Keychain access across updates, and upgrade from the previous release on another Mac. Check every provider you intend to advertise, local agent access and third-party notices. The optional update feed requires a signed public artifact. The local build only checks release metadata.
 5. Publish the versioned DMG, checksum and appcast.xml together under the matching vX.Y.Z tag. Deploy the website directory as a static site. It shows a beta preview until the public release exposes all three files. Test the download and a Sparkle upgrade before announcing availability.
 
@@ -45,13 +45,13 @@ Before changing repository visibility, review all remote branches, author metada
 
 ## Publish the verified installer
 
-Use a clean checkout of the exact commit you tested. Keep the Developer ID certificate, notarization profile and Sparkle signing key on the release Mac. Set the two environment variables above in the shell. Do not commit credentials. For 0.3.0, after the public build, verification and independent Mac check, the release commands are:
+Use a clean checkout of the exact commit you tested. Keep the Developer ID certificate, notarization profile and Sparkle signing key on the release Mac. Set the two environment variables above in the shell. Do not commit credentials. For 0.3.1, after the public build, verification and independent Mac check, the release commands are:
 
 ```sh
-git tag -a v0.3.0 -m "Velox 0.3.0"
-git push origin v0.3.0
-gh release create v0.3.0 --verify-tag --draft --title "Velox 0.3.0" --notes-file docs/release-0.3.0.md \
-  target/dist/Velox-0.3.0.dmg target/dist/Velox-0.3.0.dmg.sha256 target/dist/appcast.xml
+git tag -a v0.3.1 -m "Velox 0.3.1"
+git push origin v0.3.1
+gh release create v0.3.1 --verify-tag --draft --title "Velox 0.3.1" --notes-file docs/release-0.3.1.md \
+  target/dist/Velox-0.3.1.dmg target/dist/Velox-0.3.1.dmg.sha256 target/dist/appcast.xml
 ```
 
 Review the draft and publish it as the latest regular release when ready. The landing page and updater use the latest regular release endpoint. Drafts and GitHub prereleases do not enable the download button. Keep the source beta label until the public installer has passed these checks.

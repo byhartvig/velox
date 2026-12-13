@@ -36,7 +36,7 @@ if [[ "$mode" == --public ]]; then
   spctl --assess --type execute --verbose "$app"
   python3 - "$version" "$image" <<'PY'
 from pathlib import Path
-import sys
+import sys, subprocess
 import xml.etree.ElementTree as ET
 version, image = sys.argv[1:]
 url = f'https://github.com/byhartvig/velox/releases/download/v{version}/{image}'
@@ -45,6 +45,18 @@ if not any(e.get('url') == url and e.get('length') == str(Path(image).stat().st_
            and e.get('{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature')
            for e in entries):
     raise SystemExit('Missing matching signed Sparkle enclosure')
+signature = next(e.get('{http://www.andymatuschak.org/xml-namespaces/sparkle}edSignature')
+                 for e in entries if e.get('url') == url)
+# Verify with the public key distributed in 0.3.0, independently of the packaging keychain.
+subprocess.run(['swift', '-', image, signature], input=r'''
+import Foundation
+import CryptoKit
+let key = try Curve25519.Signing.PublicKey(rawRepresentation: Data(base64Encoded: "MyFt8/J8Zihu4OIUS3AmW0sinkrLWbdgQFIB2fwlfhA=")!)
+let image = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+guard let signature = Data(base64Encoded: CommandLine.arguments[2]),
+      key.isValidSignature(signature, for: image) else { exit(1) }
+print("Verified Sparkle update signature")
+''', text=True, check=True)
 PY
 fi
 echo "Verified $image"

@@ -209,6 +209,7 @@ pub struct BrowserController {
     lock_icon_btn: Retained<NSButton>,
     omnibox_field: Retained<NSTextField>,
     btn_focus: Retained<NSButton>,
+    btn_update: Retained<NSButton>,
     btn_ai: Retained<NSButton>,
     btn_hibernate: Retained<NSButton>,
     btn_settings: Retained<NSButton>,
@@ -442,6 +443,23 @@ define_class!(
     }
 
     impl VeloxActionTarget {
+        #[unsafe(method(updater:willInstallUpdateOnQuit:immediateInstallationBlock:))]
+        fn update_ready(&self, _: &objc2::runtime::AnyObject, _: &objc2::runtime::AnyObject,
+                        install: &block2::DynBlock<dyn Fn()>) -> bool {
+            PENDING_INSTALL.with(|slot| slot.replace(Some(install.copy())));
+            DispatchQueue::main().exec_async(|| { with_controller(|c| c.layout_chrome()); });
+            true
+        }
+
+        #[unsafe(method(onRestartUpdate:))]
+        fn restart_update(&self, _: &objc2::runtime::AnyObject) {
+            let handler = PENDING_INSTALL.with(|slot| slot.borrow().clone());
+            if let Some(install) = handler {
+                with_controller(|c| c.persist_session());
+                install.call(());
+            }
+        }
+
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &objc2_app_kit::NSEvent) {}
 
@@ -1512,10 +1530,16 @@ pub fn run_browser() {
 
     let first_run = !velox_core::config_path().exists() && !velox_core::data_dir().join("velox.sqlite").exists();
     let mut config = VeloxConfig::load_or_default(&velox_core::config_path());
+    let marker = velox_core::data_dir().join("last-release");
+    let version = env!("CARGO_PKG_VERSION");
+    let signed = objc2_foundation::NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&NSString::from_str("SUPublicEDKey")).is_some();
+    let release_changed = signed && !first_run && std::fs::read_to_string(&marker).as_deref().ok() != Some(version);
+    if signed { let _ = std::fs::write(marker, version); }
     if !first_run && std::fs::read_to_string(velox_core::config_path()).is_ok_and(|s| !s.contains("usage_enabled")) {
         config.ai.usage_enabled = true;
     }
-    if first_run { config.appearance.theme=velox_core::config::ThemeMode::Light; let _ = config.save(&velox_core::config_path()); }
+    if first_run { config.ai.check_updates = signed; config.appearance.theme=velox_core::config::ThemeMode::Light; let _ = config.save(&velox_core::config_path()); }
     let storage = BrowserStorage::open(&velox_core::db_path())
         .unwrap_or_else(|_| BrowserStorage::open_in_memory().expect("in-memory sqlite"));
     let palette = ThemePalette::from_config(&config.appearance);
@@ -1654,6 +1678,10 @@ pub fn run_browser() {
     let btn_focus = make_toolbar_icon(mtm, "swatch-book", target_obj, sel!(onToggleFocusMods:));
     btn_focus.setToolTip(Some(&NSString::from_str("Focus mode (⇧⌘F)")));
     // Agents: running T3 agents grouped by workspace. The AI drawer stays on ⌘J.
+    let btn_update = make_toolbar_icon(mtm, "rotate-cw", target_obj, sel!(onRestartUpdate:));
+    btn_update.setToolTip(Some(&NSString::from_str("Restart to update Velox, or install when you quit")));
+    btn_update.setHidden(true);
+    top_bar.addSubview(&btn_update);
     let btn_ai = make_toolbar_icon(mtm, "bot", target_obj, sel!(onAgents:));
     btn_ai.setToolTip(Some(&NSString::from_str("Agents")));
     btn_ai.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
@@ -1766,6 +1794,7 @@ pub fn run_browser() {
         lock_icon_btn,
         omnibox_field,
         btn_focus,
+        btn_update,
         btn_ai,
         btn_hibernate,
         btn_settings,
@@ -1959,8 +1988,9 @@ pub fn run_browser() {
     crate::perf::after(std::time::Duration::from_millis(900), move || {
         with_controller(|c| {
             if first_run { c.open_tab(Some("velox://settings/#welcome".into()),None,true); }
+            else if release_changed { c.open_tab(Some("velox://settings/#whats-new".into()),None,true); }
             else { c.maybe_morning_brief(); }
-            if c.config.ai.check_updates { c.check_release(false); }
+            if signed || c.config.ai.check_updates { c.check_release(false); }
         });
     });
     install_browser_event_monitor();
@@ -2148,6 +2178,17 @@ impl BrowserController {
         let mut rx = w - 10.0;
         self.btn_settings.setHidden(true);
         self.btn_focus.setHidden(true);
+        let ready = PENDING_INSTALL.with(|slot| slot.borrow().is_some());
+        self.btn_update.setHidden(!ready);
+        if ready {
+            self.btn_update.setTitle(&NSString::from_str(if w >= 900.0 { " Restart to update" } else { "" }));
+            self.btn_update.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+            self.btn_update.setContentTintColor(Some(&objc2_app_kit::NSColor::controlAccentColor()));
+            let width = (self.btn_update.fittingSize().width + 12.0).max(28.0);
+            rx -= width;
+            self.btn_update.setFrame(CGRect::new(CGPoint::new(rx, cy), CGSize::new(width, 26.0)));
+            rx -= 6.0;
+        }
         let agents_w = (self.btn_ai.fittingSize().width + 10.0).max(28.0);
         rx -= agents_w;
         self.btn_ai.setFrame(CGRect::new(CGPoint::new(rx, cy), CGSize::new(agents_w, 26.0)));

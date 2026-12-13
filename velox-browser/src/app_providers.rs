@@ -266,11 +266,15 @@ fn release_update() -> Result<Option<String>, ()> {
     Ok((parse(tag)? > parse(env!("CARGO_PKG_VERSION"))?).then(|| tag.to_string()))
 }
 
+thread_local! {
+    static PENDING_INSTALL: std::cell::RefCell<Option<block2::RcBlock<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
 // Only the Developer ID distribution contains the framework and update key.
 fn sparkle_update(automatic: bool, manual: bool) -> bool {
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_foundation::NSBundle;
-    thread_local! { static UPDATER: std::cell::OnceCell<Retained<AnyObject>>=const{std::cell::OnceCell::new()}; }
+    thread_local! { static UPDATER: std::cell::OnceCell<(Retained<AnyObject>, Retained<VeloxActionTarget>)>=const{std::cell::OnceCell::new()}; }
     let bundle = NSBundle::mainBundle();
     if bundle
         .objectForInfoDictionaryKey(&NSString::from_str("SUPublicEDKey"))
@@ -294,17 +298,19 @@ fn sparkle_update(automatic: bool, manual: bool) -> bool {
     };
     UPDATER.with(|cell| unsafe {
         let first = cell.get().is_none();
-        let controller = cell.get_or_init(|| {
+        let (controller, _delegate) = cell.get_or_init(|| {
+            let delegate = VeloxActionTarget::new(MainThreadMarker::new().unwrap());
             let alloc: *mut AnyObject = msg_send![class, alloc];
             let raw: *mut AnyObject = msg_send![alloc, initWithStartingUpdater:false,
-                updaterDelegate:None::<&AnyObject>, userDriverDelegate:None::<&AnyObject>];
-            Retained::from_raw(raw).expect("Sparkle controller")
+                updaterDelegate:&*delegate, userDriverDelegate:None::<&AnyObject>];
+            (Retained::from_raw(raw).expect("Sparkle controller"), delegate)
         });
         let updater: Retained<AnyObject> = msg_send![&**controller, updater];
+        let _: () = msg_send![&*updater, setAutomaticallyChecksForUpdates:automatic];
+        let _: () = msg_send![&*updater, setAutomaticallyDownloadsUpdates:automatic];
         if first {
             let _: () = msg_send![&**controller, startUpdater];
         }
-        let _: () = msg_send![&*updater, setAutomaticallyChecksForUpdates:automatic];
         if manual {
             let _: () = msg_send![&**controller, checkForUpdates:None::<&AnyObject>];
         }

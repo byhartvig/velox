@@ -599,7 +599,8 @@ function aboutGroups() {
   const m = S.meta;
   return [
     { title: 'Updates',rows:[
-      T('Check automatically','/ai/check_updates','Contact GitHub on launch to check for a newer public release.'),
+      T('Automatic updates','/ai/check_updates','Check GitHub for releases. Signed builds download updates in the background and install on quit. Source builds only check for releases.'),
+      {label:'What’s new',ctl:()=>action('View changes',()=>go('whats-new'))},
       {label:'Software update',ctl:()=>action('Check now',()=>post({kind:'release-check'}))},
       {label:'Welcome to Velox',ctl:()=>action('Show setup',()=>go('welcome'))}
     ]},
@@ -767,6 +768,15 @@ function render() {
     for (const { s, g, r } of hits) { const k = s.id + '|' + g.title; if (!seen.has(k)) seen.set(k, { s, g, rows: [] }); seen.get(k).rows.push(r); }
     for (const { s, g, rows } of seen.values()) page.append(renderGroup(s, { ...g, rows, desc: null }, true));
     if (!hits.length) page.append(h('div', { class: 'empty-search' }, 'No settings match “' + query + '”'));
+    return;
+  }
+  if(current==='whats-new'){
+    page.append(h('h1',{},'What’s new in Velox 0.3.1'),
+      h('p',{class:'lead'},'Keep browsing while Velox downloads your next update.'),
+      renderGroup({id:'about'}, {title:'Software updates',rows:[
+        {label:'Restart when you’re ready',desc:'Use Restart to update in the toolbar, or quit normally to install the update. Your saved session stays on this Mac.',ctl:()=>action('About Velox',()=>go('about'))},
+        T('Automatic updates','/ai/check_updates','We kept your previous setting. Turn this on to check GitHub and download signed updates automatically. Source builds only check for releases.')
+      ]}));
     return;
   }
   if(current==='welcome'){welcome(page);return}

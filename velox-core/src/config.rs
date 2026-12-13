@@ -399,7 +399,7 @@ impl Default for AiConfig {
             routes: Default::default(),
             auto_summary: false,
             usage_enabled: false,
-            check_updates: false,
+            check_updates: true,
             preferred_cli: "claude".to_string(),
             include_page_text: false,
             max_context_chars: 12_000,
