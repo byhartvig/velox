@@ -30,7 +30,7 @@ use velox_core::focus_mods::{active_mods_for_url, build_injection_script};
 use velox_core::ipc::{
     BrowserStatus, IpcRequest, IpcResponse, PopupSummary, TabSummary,
 };
-use velox_core::memory::{self, HibernationCandidate};
+use velox_core::memory::MemorySample;
 use velox_core::storage::{BrowserStorage, PersistedTab, TabGroupRecord, GROUP_COLORS};
 
 thread_local! {
@@ -109,13 +109,31 @@ pub struct TabEntry {
     pub last_active: Instant,
     pub web_view: Option<Retained<WKWebView>>,
     pub delegate: Option<Retained<VeloxWebDelegate>>,
-    /// Small snapshot for the Ctrl+Tab switcher (taken when the tab is left)
-    pub thumb: Option<Retained<NSImage>>,
+    /// Shared thumbnail for the tab switcher and hover preview.
+    pub thumb: Option<(u64, Retained<NSImage>)>,
+    pub indexed_generation: Option<u64>,
+    indexed_at: Instant,
     pub space_id: String,
     pub muted: bool,
     /// Currently playing media (polled from WebKit)
     pub audible: bool,
     pub last_active_unix: i64,
+}
+
+impl TabEntry {
+    fn document_generation(&self) -> Option<u64> {
+        self.delegate.as_ref().map(|delegate| delegate.document_generation())
+    }
+
+    fn recently_indexed(&self, generation: u64) -> bool {
+        self.indexed_generation == Some(generation)
+            && self.indexed_at.elapsed() < std::time::Duration::from_secs(30)
+    }
+
+    fn cached_thumb(&self) -> Option<&Retained<NSImage>> {
+        let (generation, thumb) = self.thumb.as_ref()?;
+        (self.web_view.is_none() || self.document_generation() == Some(*generation)).then_some(thumb)
+    }
 }
 
 const SIDE_TABS_WIDTH: CGFloat = 230.0;
@@ -129,6 +147,9 @@ pub enum SideKind {
     Inspector,
     ReviewPreview,
     Changes,
+    Terminal,
+    Files,
+    Code,
     T3(i64),
     T3Launcher,
     /// Dock web app by index into config.dock_apps
@@ -144,6 +165,9 @@ impl SideKind {
             SideKind::Inspector => 540.0,
             SideKind::ReviewPreview => 420.0,
             SideKind::Changes => 460.0,
+            SideKind::Terminal => 520.0,
+            SideKind::Files => 365.0,
+            SideKind::Code => 690.0,
             SideKind::History => crate::history_panel::HISTORY_WIDTH,
         }
     }
@@ -170,6 +194,14 @@ pub struct BrowserController {
     top_bar_divider: Retained<NSView>,
     tab_strip_container: Retained<NSView>,
     ram_badge: Retained<NSTextField>,
+    memory_sample: MemorySample,
+    memory_sampling: bool,
+    deferred: crate::perf::DeferredWork,
+    strip_batch: bool,
+    strip_dirty: bool,
+    cli_discovery_in_flight: bool,
+    cli_requests: Vec<std::sync::mpsc::Sender<IpcResponse>>,
+    agent_tab_requests: HashMap<String, std::rc::Rc<()>>,
     btn_back: Retained<NSButton>,
     btn_forward: Retained<NSButton>,
     btn_reload: Retained<NSButton>,
@@ -194,15 +226,26 @@ pub struct BrowserController {
     discovered_clis: Vec<DiscoveredAiCli>,
     /// Maps dynamically created button tags to tab/group actions
     tab_btn_ids: Vec<String>,
+    tab_title_buttons: HashMap<String, Retained<NSButton>>,
     group_btn_ids: Vec<String>,
     group_editor: Option<GroupEditor>,
     switcher: Option<TabSwitcher>,
+    tab_hover: TabHover,
     find_bar: Option<crate::overlays::FindBar>,
     permission: Option<(crate::overlays::PermissionPrompt, String, block2::RcBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>)>,
     peek: Option<(crate::overlays::Peek, Retained<VeloxWebDelegate>)>,
     closed_tabs: Vec<ClosedTab>,
+    /// Partner page currently shown next to the active tab
     split_tab_id: Option<String>,
     split_viewport: Retained<NSView>,
+    /// Remembered split: (left, right) tab ids, shown whenever one of them is active
+    split_pair: Option<(String, String)>,
+    /// Width share of the left pane
+    split_ratio: f64,
+    continuity: Continuity,
+    split_divider: Retained<crate::split_divider::SplitDivider>,
+    /// Tab a dragged tab would split with, plus its highlight
+    drag_tab_target: Option<(String, Retained<NSView>)>,
     zen: bool,
     btn_downloads: Retained<NSButton>,
     download_ring: Retained<objc2_app_kit::NSProgressIndicator>,
@@ -223,7 +266,12 @@ pub struct BrowserController {
     t3_launcher: T3Launcher,
     inspector: InspectorSession,
     projects: ProjectSession,
+    terminal: TerminalSession,
+    dev_preview: DevPreviewSession,
+    developer: DeveloperSession,
+    workspace_ui: WorkspaceUi,
     review: ReviewDrawer,
+    agent: agent_control::AgentControl,
     ipc_screenshot: std::sync::Arc<std::sync::atomic::AtomicBool>,
     app_panels: HashMap<String, (crate::dock::AppPanel, Retained<VeloxWebDelegate>)>,
     history_panel: Option<crate::history_panel::HistoryPanel>,
@@ -263,7 +311,10 @@ define_class!(
     unsafe impl NSApplicationDelegate for VeloxActionTarget {
         #[unsafe(method(applicationWillTerminate:))]
         fn app_will_terminate(&self, _note: &NSNotification) {
-            with_controller(|c| c.persist_session());
+            with_controller(|c| {
+                c.persist_session();
+                c.shutdown_terminals();
+            });
             let _ = std::fs::remove_file(velox_core::ipc_socket_path());
         }
 
@@ -373,7 +424,15 @@ define_class!(
     unsafe impl NSWindowDelegate for VeloxActionTarget {
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self, _note: &NSNotification) {
-            with_controller(|c| c.layout_all());
+            with_controller(|c| {
+                c.hide_tab_preview();
+                c.layout_all();
+            });
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _note: &NSNotification) {
+            with_controller(|c| c.hide_tab_preview());
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
@@ -383,26 +442,74 @@ define_class!(
     }
 
     impl VeloxActionTarget {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &objc2_app_kit::NSEvent) {}
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &objc2_app_kit::NSEvent) {
+            with_controller(|c| c.hide_tab_preview());
+        }
+
+        #[unsafe(method(onMenuBeginTracking:))]
+        fn on_menu_begin_tracking(&self, _note: &NSNotification) {
+            with_controller(|c| c.hide_tab_preview());
+        }
+
+        #[unsafe(method(onNewWindow:))]
+        fn on_new_window(&self,_s:Option<&NSObject>){
+            with_controller(|c| c.new_page_tab(false));
+        }
+        #[unsafe(method(onPageNavigate:))]
+        fn on_page_navigate(&self,s:Option<&NSTextField>){
+            with_controller(|c|if let (Some(id),Some(s))=(c.focused_page_window(),s){c.navigate_tab(&id,&s.stringValue().to_string());});
+        }
+        #[unsafe(method(onPageReturn:))]
+        fn on_page_return(&self,_s:Option<&NSObject>){
+            with_controller(|c|if let Some(id)=c.focused_page_window(){
+                if let Some(space)=c.tabs.iter().find(|t|t.id==id).map(|t|t.space_id.clone()){c.switch_space(&space);}
+                c.activate_tab(&id); c.window.makeKeyAndOrderFront(None);
+            });
+        }
         #[unsafe(method(onNewTab:))]
         fn on_new_tab(&self, _sender: Option<&NSObject>) {
-            with_controller(|c| c.open_command_bar(None, ""));
+            with_controller(|c| if c.focused_page_window().is_some() { c.new_page_tab(true); } else { c.open_command_bar(None, ""); });
         }
 
         #[unsafe(method(onCloseTab:))]
         fn on_close_tab(&self, _sender: Option<&NSObject>) {
             with_controller(|c| {
+                if let Some(id)=c.focused_page_window(){c.close_tab(&id);return}
                 if let Some(id) = c.active_tab_id.clone() {
                     c.close_tab(&id);
                 }
             });
         }
 
+        #[unsafe(method(onAddressBar:))]
+        fn on_address_bar(&self, _sender: Option<&NSObject>) {
+            with_controller(|c| c.open_command_bar(None, ""));
+        }
+
         #[unsafe(method(onFocusOmnibox:))]
         fn on_focus_omnibox(&self, _sender: Option<&NSObject>) {
             with_controller(|c| {
-                let id = c.active_tab_id.clone();
-                c.open_command_bar(id, "");
+                if let Some(id)=c.focused_page_window(){let p=&c.continuity.windows[&id];p.window.makeFirstResponder(Some(&p.field));unsafe {p.field.selectText(None)};}
+                else {c.cycle_browser_focus();}
             });
+        }
+
+        #[unsafe(method(onStepTab:))]
+        fn on_step_tab(&self, sender: Option<&NSMenuItem>) {
+            if let Some(item) = sender {
+                with_controller(|c| c.step_tab(item.tag()));
+            }
+        }
+
+        #[unsafe(method(onWorkspaceNumber:))]
+        fn on_workspace_number(&self, sender: Option<&NSMenuItem>) {
+            if let Some(number) = sender.map(|item| item.tag()).filter(|n| (1..=9).contains(n)) {
+                with_controller(|c| c.select_workspace_number(number as usize));
+            }
         }
 
         #[unsafe(method(onCommandBarSubmit:))]
@@ -446,7 +553,7 @@ define_class!(
         #[unsafe(method(onBack:))]
         fn on_back(&self, _sender: Option<&NSObject>) {
             with_controller(|c| {
-                if let Some(wv) = c.active_webview() {
+                if let Some(wv) = c.navigation_view() {
                     let _ = unsafe { wv.goBack() };
                 }
             });
@@ -455,7 +562,7 @@ define_class!(
         #[unsafe(method(onForward:))]
         fn on_forward(&self, _sender: Option<&NSObject>) {
             with_controller(|c| {
-                if let Some(wv) = c.active_webview() {
+                if let Some(wv) = c.navigation_view() {
                     let _ = unsafe { wv.goForward() };
                 }
             });
@@ -464,7 +571,7 @@ define_class!(
         #[unsafe(method(onReload:))]
         fn on_reload(&self, _sender: Option<&NSObject>) {
             with_controller(|c| {
-                if let Some(wv) = c.active_webview() {
+                if let Some(wv) = c.navigation_view() {
                     let _ = unsafe { wv.reload() };
                 }
             });
@@ -550,7 +657,9 @@ define_class!(
                     4 => c.toggle_pin(&id),
                     7 => c.toggle_favorite(&id),
                     8 | 9 | 10 | 11 => c.site_setting(&id, code),
+                    16 => c.detach_page(&id),
                     12 => c.open_mini(&id),
+                    13..=15 => c.tab_grant(&id,code-13),
                     5 => c.open_split(&id),
                     6 => c.toggle_mute(&id),
                     g if g >= 100 => {
@@ -696,12 +805,16 @@ define_class!(
 
         #[unsafe(method(onFind:))]
         fn on_find(&self, _s: Option<&NSObject>) {
-            with_controller(|c| c.open_find_bar());
+            with_controller(|c| {
+                if !c.code_shortcut("window.veloxCodeFind?.()") { c.open_find_bar(); }
+            });
         }
 
         #[unsafe(method(onFindNext:))]
         fn on_find_next(&self, _s: Option<&NSObject>) {
-            with_controller(|c| c.find(false));
+            with_controller(|c| {
+                if !c.code_shortcut("window.veloxCodeGoto?.()") { c.find(false); }
+            });
         }
 
         #[unsafe(method(onFindPrevious:))]
@@ -717,6 +830,16 @@ define_class!(
         #[unsafe(method(onReopenClosedTab:))]
         fn on_reopen_closed_tab(&self, _s: Option<&NSObject>) {
             with_controller(|c| c.reopen_closed_tab());
+        }
+
+        #[unsafe(method(onQuickOpen:))]
+        fn on_quick_open(&self, _sender: Option<&NSObject>) {
+            with_controller(|c| c.open_quick_open());
+        }
+
+        #[unsafe(method(onFiles:))]
+        fn on_files(&self, _sender: Option<&NSObject>) {
+            with_controller(|c| c.open_files());
         }
 
         #[unsafe(method(onPrint:))]
@@ -764,7 +887,7 @@ define_class!(
         #[unsafe(method(onSplitToggle:))]
         fn on_split_toggle(&self, _s: Option<&NSObject>) {
             with_controller(|c| {
-                if c.split_tab_id.is_some() {
+                if c.split_pair.is_some() {
                     c.close_split();
                 } else {
                     c.run_command("split");
@@ -801,6 +924,11 @@ define_class!(
             });
         }
 
+        #[unsafe(method(onToggleBrowserAgents:))]
+        fn on_toggle_browser_agents(&self, _sender: Option<&NSObject>) {
+            with_controller(|controller| controller.toggle_agent_pause());
+        }
+
         #[unsafe(method(onDownloadsMenu:))]
         fn on_downloads_menu(&self, _s: Option<&NSObject>) {
             pop_downloads_menu();
@@ -815,7 +943,13 @@ define_class!(
 
         #[unsafe(method(onSpaceMenu:))]
         fn on_space_menu(&self, _s: Option<&NSObject>) {
-            pop_space_menu();
+            with_controller(|c| {
+                if c.workspace_ui.open.is_some() {
+                    c.close_workspaces();
+                } else {
+                    c.open_workspaces(crate::workspaces::Mode::Switcher);
+                }
+            });
         }
 
         #[unsafe(method(onSpacePick:))]
@@ -823,7 +957,7 @@ define_class!(
             let Some(item) = sender else { return };
             let tag = item.tag();
             with_controller(|c| match tag {
-                -1 => c.open_command_bar(None, "> space "),
+                -1 => c.open_workspaces(crate::workspaces::Mode::Create),
                 -2 => c.delete_current_space(),
                 i => {
                     if let Some(id) = c.config.spaces.get(i as usize).map(|s| s.id.clone()) {
@@ -833,9 +967,38 @@ define_class!(
             });
         }
 
+        #[unsafe(method(onWorkspacePalette:))]
+        fn on_workspace_palette(&self, _s: Option<&NSObject>) {
+            with_controller(|c| {
+                if c.workspace_ui.open.is_some() {
+                    c.close_workspaces();
+                } else {
+                    c.workspace_ui.centered = true;
+                    c.open_workspaces(crate::workspaces::Mode::Switcher);
+                    c.show_preview_badges();
+                    c.schedule_preview_probe();
+                }
+            });
+        }
+
+        #[unsafe(method(onTerminal:))]
+        fn on_terminal(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.toggle_terminal());
+        }
+
+        #[unsafe(method(onLocalPreview:))]
+        fn on_local_preview(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_local_preview());
+        }
+
+        #[unsafe(method(onPreviewErrorsSend:))]
+        fn on_preview_errors_send(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.on_preview_errors_send());
+        }
+
         #[unsafe(method(onNewSpace:))]
         fn on_new_space(&self, _s: Option<&NSObject>) {
-            with_controller(|c| c.open_command_bar(None, "> space "));
+            with_controller(|c| c.open_workspaces(crate::workspaces::Mode::Create));
         }
 
         #[unsafe(method(onSiteStylePick:))]
@@ -893,15 +1056,66 @@ define_class!(
             with_controller(|c| c.open_review_preview());
         }
 
+        #[unsafe(method(onAgents:))]
+        fn on_agents(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.open_agents());
+        }
+
+        #[unsafe(method(onSendToAgent:))]
+        fn on_send_to_agent(&self, _sender: Option<&NSObject>) {
+            with_controller(|c| {
+                if c.window.attachedSheet().is_none() {
+                    c.open_handoff(Vec::new());
+                }
+            });
+        }
+
+        #[unsafe(method(onDockUnpin:))]
+        fn on_dock_unpin(&self, sender: Option<&NSMenuItem>) {
+            let Some(item) = sender else { return };
+            let tag = item.tag();
+            with_controller(|c| c.unpin_dock_chat(tag));
+        }
+
+        #[unsafe(method(onDockPinStyle:))]
+        fn on_dock_pin_style(&self, sender: Option<&NSMenuItem>) {
+            let Some(item) = sender else { return };
+            let tag = item.tag();
+            with_controller(|c| c.style_dock_pin(tag));
+        }
+
+        #[unsafe(method(onT3PinToDock:))]
+        fn on_t3_pin_to_dock(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.pin_current_t3_chat());
+        }
+
         #[unsafe(method(onChanges:))]
         fn on_changes(&self, _s: Option<&NSObject>) {
             with_controller(|c| c.open_changes());
         }
 
+        #[unsafe(method(onChatBrowser:))]
+        fn on_chat_browser(&self,_s:Option<&NSObject>){
+            with_controller(|c| {
+                if c.config.current_space!="private" && c.side_open && matches!(c.side_kind,SideKind::T3(_) | SideKind::T3Launcher) {
+                    if let Some(panel)=&c.t3_panel {
+                        c.window.makeFirstResponder(Some(&panel.panel.web_view));
+                        crate::t3_panel::choose_browser(&panel.panel.web_view);
+                    }
+                }
+            });
+        }
         #[unsafe(method(onT3Branch:))]
         fn on_t3_branch(&self, _s: Option<&NSObject>) {
-            // Let the click finish before the menu takes over the event loop.
-            DispatchQueue::main().exec_async(|| { with_controller(|c| c.show_t3_branch_menu()); });
+            // Menu tracking runs a nested event loop. Release the controller
+            // borrow before it starts so the selected item can reach its action.
+            DispatchQueue::main().exec_async(|| {
+                if let Some((menu, button)) = with_controller(|c| c.build_t3_branch_menu()).flatten() {
+                    let _ = menu.popUpMenuPositioningItem_atLocation_inView(
+                        None, CGPoint::new(0.0, -4.0), Some(&button),
+                    );
+                }
+            });
         }
 
         #[unsafe(method(onBranchItem:))]
@@ -909,6 +1123,7 @@ define_class!(
             let Some(item) = sender.and_then(|s| s.downcast_ref::<NSMenuItem>()) else { return };
             let index = item.tag();
             with_controller(|c| {
+                if !c.t3_branch_uses_workspace_checkout() { return; }
                 if let Some(branch) = usize::try_from(index).ok().and_then(|i| c.projects.branches.get(i)).map(|b| b.name.clone()) {
                     c.switch_project_branch(branch);
                 }
@@ -917,7 +1132,7 @@ define_class!(
 
         #[unsafe(method(onNewBranch:))]
         fn on_new_branch(&self, _s: Option<&NSObject>) {
-            DispatchQueue::main().exec_async(|| { with_controller(|c| c.prompt_new_branch()); });
+            DispatchQueue::main().exec_async(|| { with_controller(|c| { if c.t3_branch_uses_workspace_checkout() { c.prompt_new_branch(); } }); });
         }
 
         #[unsafe(method(onLinkRepo:))]
@@ -988,7 +1203,7 @@ define_class!(
 
         #[unsafe(method(onReadLater:))]
         fn on_read_later(&self, _sender: Option<&NSObject>) {
-            with_controller(|c| c.run_command("later"));
+            with_controller(|c| c.save_page_sheet());
         }
 
         #[unsafe(method(onReadLaterList:))]
@@ -1020,7 +1235,22 @@ define_class!(
 
         #[unsafe(method(onPrivateMode:))]
         fn on_private_mode(&self, _s: Option<&NSObject>) {
-            with_controller(|c| c.toggle_private());
+            with_controller(|c| c.new_private_tab());
+        }
+
+        #[unsafe(method(onEndPrivate:))]
+        fn on_end_private(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.end_private());
+        }
+
+        #[unsafe(method(onFindT3Chat:))]
+        fn on_find_t3_chat(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.toggle_t3_menu());
+        }
+
+        #[unsafe(method(onReturnChat:))]
+        fn on_return_chat(&self, _s: Option<&NSObject>) {
+            with_controller(|c| c.return_chat());
         }
 
         #[unsafe(method(onScreenshot:))]
@@ -1219,7 +1449,7 @@ define_class!(
         fn on_ai_pick_cli(&self, sender: Option<&NSMenuItem>) {
             let Some(item) = sender else { return };
             let idx = item.tag() as usize;
-            with_controller(|c| c.ai_drawer.pick_cli(idx, &c.palette));
+            with_controller(|c| {if c.discovered_clis.get(idx).is_some_and(|p|p.id!=c.ai_drawer.selected_cli_id()){c.ai_drawer.new_chat();} c.ai_drawer.pick_cli(idx, &c.palette);});
         }
 
         #[unsafe(method(onSettingsAdvanced:))]
@@ -1280,15 +1510,27 @@ pub fn run_browser() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
-    let config = VeloxConfig::load_or_default(&velox_core::config_path());
+    let first_run = !velox_core::config_path().exists() && !velox_core::data_dir().join("velox.sqlite").exists();
+    let mut config = VeloxConfig::load_or_default(&velox_core::config_path());
+    if !first_run && std::fs::read_to_string(velox_core::config_path()).is_ok_and(|s| !s.contains("usage_enabled")) {
+        config.ai.usage_enabled = true;
+    }
+    if first_run { config.appearance.theme=velox_core::config::ThemeMode::Light; let _ = config.save(&velox_core::config_path()); }
     let storage = BrowserStorage::open(&velox_core::db_path())
         .unwrap_or_else(|_| BrowserStorage::open_in_memory().expect("in-memory sqlite"));
     let palette = ThemePalette::from_config(&config.appearance);
     let target = VeloxActionTarget::new(mtm);
-    let discovered_clis = ai_cli::discover_ai_clis(&config.ai);
 
     app.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*target)));
     setup_main_menu(mtm, &app, &target);
+    unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &target,
+            sel!(onMenuBeginTracking:),
+            Some(objc2_app_kit::NSMenuDidBeginTrackingNotification),
+            None,
+        );
+    }
 
     // Main macOS window with full-size translucent top bar
     let win_w: CGFloat = 1280.0;
@@ -1359,7 +1601,7 @@ pub fn run_browser() {
         NSView::alloc(mtm),
         CGRect::new(CGPoint::new(110.0, 6.0), CGSize::new(620.0, 28.0)),
     );
-    let lock_icon_btn = make_toolbar_icon(mtm, "lock", target_obj, sel!(onFocusOmnibox:));
+    let lock_icon_btn = make_toolbar_icon(mtm, "search", target_obj, sel!(onAddressBar:));
     omnibox_box.addSubview(&lock_icon_btn);
 
     let omnibox_field: Retained<NSTextField> = {
@@ -1389,12 +1631,33 @@ pub fn run_browser() {
         omnibox_field.setAction(Some(sel!(onOmniboxSubmit:)));
     }
     omnibox_box.addSubview(&omnibox_field);
+    // The address field in the top bar is a launcher: a click opens the command center.
+    omnibox_field.setEditable(false);
+    omnibox_field.setSelectable(false);
+    omnibox_field.setPlaceholderString(Some(&NSString::from_str("Search or enter address")));
+    let address_hit = NSButton::initWithFrame(NSButton::alloc(mtm), omnibox_box.bounds());
+    address_hit.setBordered(false);
+    address_hit.setTitle(&NSString::from_str(""));
+    address_hit.setTransparent(true);
+    address_hit.setAutoresizingMask(
+        objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    address_hit.setToolTip(Some(&NSString::from_str("Go to a page (⌘T)")));
+    unsafe {
+        address_hit.setTarget(Some(target_obj));
+        address_hit.setAction(Some(sel!(onAddressBar:)));
+    }
+    crate::hover::attach_cursor(&address_hit);
+    omnibox_box.addSubview(&address_hit);
     top_bar.addSubview(&omnibox_box);
 
     let btn_focus = make_toolbar_icon(mtm, "swatch-book", target_obj, sel!(onToggleFocusMods:));
     btn_focus.setToolTip(Some(&NSString::from_str("Focus mode (⇧⌘F)")));
-    let btn_ai = make_toolbar_icon(mtm, "sparkles", target_obj, sel!(onToggleAiDrawer:));
-    btn_ai.setToolTip(Some(&NSString::from_str("AI assistant (⌘J)")));
+    // Agents: running T3 agents grouped by workspace. The AI drawer stays on ⌘J.
+    let btn_ai = make_toolbar_icon(mtm, "bot", target_obj, sel!(onAgents:));
+    btn_ai.setToolTip(Some(&NSString::from_str("Agents")));
+    btn_ai.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+    btn_ai.setImageHugsTitle(true);
     let btn_hibernate = make_toolbar_icon(mtm, "moon", target_obj, sel!(onHibernateInactive:));
     btn_hibernate.setHidden(true); // available via ⇧⌘H and the File menu
     let btn_settings = make_toolbar_icon(mtm, "settings-2", target_obj, sel!(onOpenSettings:));
@@ -1432,14 +1695,13 @@ pub fn run_browser() {
     split_viewport.setWantsLayer(true);
     split_viewport.setHidden(true);
     root.addSubview(&split_viewport);
+    let split_divider = crate::split_divider::SplitDivider::new(mtm);
+    root.addSubview(&split_divider);
 
     let ai_drawer = AiDrawerView::new(
         mtm,
         win_h - bar_h,
         &palette,
-        target_obj,
-        discovered_clis.clone(),
-        &config.ai.preferred_cli,
         config.ai.include_page_text,
     );
     // Side panels sit straight on the frosted window, like the top bar — no separate slab
@@ -1448,7 +1710,6 @@ pub fn run_browser() {
         CGRect::new(CGPoint::new(win_w, 0.0), CGSize::new(AI_DRAWER_WIDTH, win_h - bar_h)),
     );
     drawer_host.setWantsLayer(true);
-    theme::glass_set_content(&drawer_host, &ai_drawer.root);
     drawer_host.setHidden(true);
     root.addSubview(&drawer_host);
     let side_scroll = objc2_app_kit::NSScrollView::initWithFrame(objc2_app_kit::NSScrollView::alloc(mtm), CGRect::ZERO);
@@ -1484,12 +1745,20 @@ pub fn run_browser() {
         config,
         storage,
         palette,
-        action_target: target,
+        action_target: target.clone(),
         window: window.clone(),
         top_bar,
         top_bar_divider,
         tab_strip_container,
         ram_badge,
+        memory_sample: MemorySample::default(),
+        memory_sampling: false,
+        deferred: Default::default(),
+        strip_batch: false,
+        strip_dirty: false,
+        cli_discovery_in_flight: false,
+        cli_requests: Vec::new(),
+        agent_tab_requests: HashMap::new(),
         btn_back,
         btn_forward,
         btn_reload,
@@ -1511,17 +1780,24 @@ pub fn run_browser() {
         active_tab_id: None,
         popups: Vec::new(),
         content_rules: None,
-        discovered_clis,
+        discovered_clis: Vec::new(),
         tab_btn_ids: Vec::new(),
+        tab_title_buttons: HashMap::new(),
         group_btn_ids: Vec::new(),
         group_editor: None,
         switcher: None,
+        tab_hover: TabHover::default(),
         find_bar: None,
         permission: None,
         peek: None,
         closed_tabs: Vec::new(),
         split_tab_id: None,
         split_viewport,
+        split_pair: None,
+        split_ratio: 0.5,
+        continuity: Continuity::default(),
+        split_divider,
+        drag_tab_target: None,
         zen: false,
         btn_downloads,
         download_ring,
@@ -1541,6 +1817,10 @@ pub fn run_browser() {
         t3_launcher: T3Launcher::default(),
         inspector: InspectorSession::default(),
         projects: ProjectSession::default(),
+        terminal: TerminalSession::default(),
+        dev_preview: DevPreviewSession::default(),
+        developer: DeveloperSession::default(),
+        workspace_ui: WorkspaceUi::default(),
         review: ReviewDrawer::default(),
         ipc_screenshot: Default::default(),
         app_panels: HashMap::new(),
@@ -1561,6 +1841,7 @@ pub fn run_browser() {
         launch_cover: None,
         drawer_host,
         _key_monitor: None,
+        agent: Default::default(),
         favicons: HashMap::new(),
         favicon_pending: HashSet::new(),
         _timer: Some(timer),
@@ -1571,14 +1852,12 @@ pub fn run_browser() {
         }
     }
 
+    ctrl.strip_batch = true;
     ctrl.apply_theme_to_chrome();
 
-    // Restore session (keeping inactive tabs hibernated for minimal RAM!) or open clean private start tab
-    if saved_tabs.is_empty() {
-        let start_url = ctrl.config.privacy.homepage_url.clone();
-        ctrl.open_tab(Some(start_url), None, true);
-    } else {
-        let restore_hibernated = ctrl.config.memory.restore_tabs_hibernated;
+    // Restore metadata before mounting only the most recently active tab in this workspace.
+    let mut first_in_space = None;
+    if !saved_tabs.is_empty() {
         let archive_days = ctrl.config.memory.auto_archive_days as i64;
         let cutoff = now_unix() - archive_days * 86_400;
         let saved_tabs: Vec<PersistedTab> = saved_tabs
@@ -1590,12 +1869,17 @@ pub fn run_browser() {
             ctrl.config.current_space = "default".into();
         }
         let current_space = ctrl.config.current_space.clone();
-        let first_in_space = saved_tabs
+        first_in_space = saved_tabs
             .iter()
             .filter(|st| st.space_id == current_space)
             .max_by_key(|st| st.last_active_at)
             .map(|st| st.id.clone());
-        for (idx, st) in saved_tabs.into_iter().enumerate() {
+        for st in saved_tabs {
+            if st.space_id == "private" { continue; }
+            if st.scroll_y > 0.0 {
+                ctrl.continuity.scroll.insert(st.id.clone(), (st.url.clone(), st.scroll_y));
+                ctrl.continuity.pending.insert(st.id.clone());
+            }
             ctrl.tabs.push(TabEntry {
                 id: st.id,
                 group_id: st.group_id,
@@ -1606,29 +1890,35 @@ pub fn run_browser() {
                 web_view: None,
                 delegate: None,
                 thumb: None,
+                indexed_generation: None,
+                indexed_at: Instant::now(),
                 space_id: st.space_id,
                 muted: false,
                 audible: false,
                 last_active_unix: st.last_active_at,
             });
-            if Some(&ctrl.tabs[idx].id) == first_in_space.as_ref() {
-                let first_id = ctrl.tabs[idx].id.clone();
-                ctrl.activate_tab(&first_id);
-            } else if !restore_hibernated && ctrl.tabs[idx].space_id == current_space {
-                let id = ctrl.tabs[idx].id.clone();
-                ctrl.ensure_tab_awake(&id);
-            }
         }
     }
-
-    if ctrl.active_tab_id.is_none() {
+    ctrl.continuity.widgets = std::fs::read(velox_core::data_dir().join("widgets.json")).ok().and_then(|b|serde_json::from_slice(&b).ok());
+    let saved_windows: Vec<Vec<String>> = std::fs::read(velox_core::data_dir().join("windows.json")).ok()
+        .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    ctrl.continuity.layouts = load_layouts();
+    if first_in_space.is_some() {
+        first_in_space = ctrl.restore_layout().or(first_in_space);
+    }
+    ctrl.refresh_space_button();
+    ctrl.layout_chrome();
+    ctrl.layout_content();
+    ctrl.strip_batch = false;
+    ctrl.strip_dirty = false;
+    if let Some(id) = first_in_space {
+        ctrl.activate_tab(&id);
+    } else {
         let home = ctrl.config.privacy.homepage_url.clone();
         ctrl.open_tab(Some(home), None, true);
     }
-    ctrl.refresh_space_button();
-    ctrl.layout_all();
+    if !saved_windows.is_empty() { ctrl.restore_page_windows(saved_windows); }
     ctrl.refresh_top_bar_state();
-    ctrl.refresh_ram_badge();
 
     CONTROLLER.with(|cell| {
         *cell.borrow_mut() = Some(ctrl);
@@ -1641,7 +1931,7 @@ pub fn run_browser() {
             c.content_rules = Some(rules);
         });
     });
-    webview::load_blocklist(mtm, |rules| {
+    webview::load_blocklist(|rules| {
         with_controller(|c| {
             c.apply_rules_to_live(&rules);
             c.blocklist = Some(rules);
@@ -1649,23 +1939,47 @@ pub fn run_browser() {
     });
 
     // Start local Unix socket IPC server for `velox-mcp`
-    crate::ipc_server::start_ipc_server(handle_ipc_on_main);
+    if std::env::var("VELOX_DEVELOPER_IPC").as_deref()==Ok("1") {
+        crate::ipc_server::start_ipc_server(handle_ipc_on_main);
+    }
+    crate::ipc_server::start_agent_server(agent_control::handle_agent_on_main);
     crate::review_ipc::start(handle_review_ipc_on_main);
-
-    // First launch of the day: the calm start page with what's new
-    let _ = DispatchQueue::main().after(
-        dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(900)).unwrap_or(dispatch2::DispatchTime::NOW),
-        || {
-            with_controller(|c| c.maybe_morning_brief());
-        },
-    );
 
     window.center();
     window.makeKeyAndOrderFront(None);
-    install_tab_switcher_keys();
+    crate::perf::event("first_chrome", format_args!(""));
+    crate::perf::after(std::time::Duration::from_millis(40), || {
+        with_controller(|c| {
+            c.discover_clis();
+            c.request_memory_sample();
+            c.refresh_agents();
+        });
+        start_agent_polling();
+    });
+    crate::perf::after(std::time::Duration::from_millis(900), move || {
+        with_controller(|c| {
+            if first_run { c.open_tab(Some("velox://settings/#welcome".into()),None,true); }
+            else { c.maybe_morning_brief(); }
+            if c.config.ai.check_updates { c.check_release(false); }
+        });
+    });
+    install_browser_event_monitor();
     install_tab_drag_monitor();
     crate::media::install();
     window.setAcceptsMouseMovedEvents(true);
+    if let Some(root) = window.contentView() {
+        use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions as O};
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                root.bounds(),
+                O::MouseEnteredAndExited | O::ActiveInKeyWindow | O::InVisibleRect,
+                Some(&target),
+                None,
+            )
+        };
+        root.addTrackingArea(&tracking);
+    }
     with_controller(|c| c.show_launch_cover());
 
     // Start with focus on the page, not the address field
@@ -1679,6 +1993,31 @@ pub fn run_browser() {
 }
 
 impl BrowserController {
+    fn discover_clis(&mut self) {
+        if self.cli_discovery_in_flight {
+            return;
+        }
+        self.cli_discovery_in_flight = true;
+        let config = self.config.ai.clone();
+        std::thread::spawn(move || {
+            let _span = crate::perf::Span::new("ai_cli_discovery");
+            let clis = ai_cli::discover_ai_clis(&config);
+            DispatchQueue::main().exec_async(move || {
+                with_controller(|c| {
+                    c.cli_discovery_in_flight = false;
+                    if config.providers != c.config.ai.providers { c.discover_clis(); return; }
+                    c.discovered_clis = clis.clone();
+                    c.ai_drawer.set_models(c.mtm, &*c.action_target, clis, &c.config.ai.preferred_cli);
+                    c.sync_workspace_assistant();
+                    c.push_settings_state();
+                    for reply in std::mem::take(&mut c.cli_requests) {
+                        let _ = reply.send(IpcResponse::success(&c.discovered_clis));
+                    }
+                });
+            });
+        });
+    }
+
     fn active_tab_idx(&self) -> Option<usize> {
         let id = self.active_tab_id.as_deref()?;
         self.tabs.iter().position(|t| t.id == id)
@@ -1711,7 +2050,7 @@ impl BrowserController {
         theme::style_view_layer(&self.top_bar_divider, Some(&self.palette.divider), None, 0.0);
         self.top_bar_divider.setHidden(glass);
         theme::style_view_layer(&self.drawer_host, if glass { None } else { Some(&self.palette.window_bg) }, None, 0.0);
-        theme::style_view_layer(&self.omnibox_box, None, None, 8.0);
+        theme::style_view_layer(&self.omnibox_box, Some(&self.palette.muted_bg), None, 8.0);
         OMNIBOX_EDIT_BG.with(|c| *c.borrow_mut() = Some(self.palette.muted_bg.clone()));
         self.omnibox_field
             .setTextColor(Some(&self.palette.text_primary));
@@ -1740,6 +2079,14 @@ impl BrowserController {
     }
 
     fn layout_all(&mut self) {
+        let _span = crate::perf::Span::new("layout");
+        self.layout_chrome();
+        self.layout_content();
+        self.rebuild_tab_strip();
+    }
+
+    fn layout_chrome(&mut self) {
+        let _span = crate::perf::Span::new("layout_chrome");
         let Some(root) = self.window.contentView() else {
             return;
         };
@@ -1761,35 +2108,55 @@ impl BrowserController {
 
         // Single row: [traffic lights] [nav?] [omnibox] [tabs … +] [ram?] [focus ai settings]
         let cy = (bar_h - 26.0) / 2.0;
+        // Left: back, forward, reload and the address launcher, then the tabs.
         let mut x: CGFloat = if is_fullscreen { 12.0 } else { 84.0 };
-        if self.config.spaces.len() > 1 {
-            self.btn_space.setFrame(CGRect::new(CGPoint::new(x, cy), CGSize::new(28.0, 26.0)));
-            x += 32.0;
-        }
-
-        let show_nav = self.config.appearance.show_nav_buttons;
         for btn in [&self.btn_back, &self.btn_forward, &self.btn_reload] {
-            btn.setHidden(!show_nav);
+            btn.setHidden(false);
+            btn.setFrame(CGRect::new(CGPoint::new(x, cy), CGSize::new(26.0, 26.0)));
+            x += 28.0;
         }
-        if show_nav {
-            for btn in [&self.btn_back, &self.btn_forward, &self.btn_reload] {
-                btn.setFrame(CGRect::new(CGPoint::new(x, cy), CGSize::new(26.0, 26.0)));
-                x += 28.0;
-            }
-            x += 6.0;
+        x += 6.0;
+        let address_w: CGFloat = 260.0;
+        self.omnibox_box.setHidden(false);
+        self.omnibox_box.setFrame(CGRect::new(CGPoint::new(x, cy - 1.0), CGSize::new(address_w, 28.0)));
+        self.omnibox_field.setFrame(CGRect::new(CGPoint::new(28.0, 5.0), CGSize::new(address_w - 36.0, 18.0)));
+        x += address_w + 10.0;
+
+        let rx = self.layout_right_controls();
+        self.tab_strip_container.setFrame(CGRect::new(
+            CGPoint::new(x, 0.0),
+            CGSize::new((rx - 8.0 - x).max(120.0), bar_h),
+        ));
+        let side = self.config.appearance.side_tabs && !self.zen;
+        self.tab_strip_container.setHidden(side);
+        self.refresh_ram_badge();
+        self.side_scroll.setHidden(!side);
+        if side {
+            let inset: CGFloat = if self.config.appearance.liquid_glass { 6.0 } else { 0.0 };
+            let content_h = (h - bar_h - inset).max(120.0);
+            self.side_scroll.setFrame(CGRect::new(CGPoint::new(inset, inset), CGSize::new(SIDE_TABS_WIDTH, content_h)));
         }
 
-        // No permanent address field: it appears as a floating bar on demand
-        self.omnibox_box.setHidden(true);
-        x += 4.0;
+    }
 
+    fn layout_right_controls(&self) -> CGFloat {
+        let frame = self.top_bar.bounds();
+        let w = frame.size.width;
+        let bar_h = frame.size.height;
+        let cy = (bar_h - 26.0) / 2.0;
+        // Right: the workspace switcher just before the agents button.
         let mut rx = w - 10.0;
-        // Only the AI button lives in the top bar; site styles sit in the tab's bar, Settings on ⌘,
         self.btn_settings.setHidden(true);
         self.btn_focus.setHidden(true);
-        rx -= 28.0;
-        self.btn_ai.setFrame(CGRect::new(CGPoint::new(rx, cy), CGSize::new(28.0, 26.0)));
-        rx -= 2.0;
+        let agents_w = (self.btn_ai.fittingSize().width + 10.0).max(28.0);
+        rx -= agents_w;
+        self.btn_ai.setFrame(CGRect::new(CGPoint::new(rx, cy), CGSize::new(agents_w, 26.0)));
+        rx -= 6.0;
+        let space_w = (self.btn_space.fittingSize().width + 20.0).clamp(64.0, 200.0);
+        rx -= space_w;
+        self.btn_space.setFrame(CGRect::new(CGPoint::new(rx, cy - 1.0), CGSize::new(space_w, 28.0)));
+        self.position_workspace_chevron();
+        rx -= 6.0;
         let show_ram = self.config.appearance.show_ram_badge;
         self.ram_badge.setHidden(!show_ram);
         if show_ram {
@@ -1807,46 +2174,32 @@ impl BrowserController {
             rx -= 2.0;
         }
 
-        self.tab_strip_container.setFrame(CGRect::new(
-            CGPoint::new(x, 0.0),
-            CGSize::new((rx - 8.0 - x).max(120.0), bar_h),
-        ));
-        let side = self.config.appearance.side_tabs && !self.zen;
-        self.tab_strip_container.setHidden(side);
-        self.side_scroll.setHidden(!side);
-        if side {
-            let inset: CGFloat = if self.config.appearance.liquid_glass { 6.0 } else { 0.0 };
-            let content_h = (h - bar_h - inset).max(120.0);
-            self.side_scroll.setFrame(CGRect::new(CGPoint::new(inset, inset), CGSize::new(SIDE_TABS_WIDTH, content_h)));
-        }
+        rx
+    }
 
+    fn layout_content(&mut self) {
+        let _span = crate::perf::Span::new("layout_content");
         // Content: in glass mode the page floats as a rounded card on the frosted window
         let (full_web, drawer_frame) = self.content_frames(self.side_open);
         let glass = self.config.appearance.liquid_glass && !self.zen;
         // Split view: two page cards side by side
-        let web_frame = if self.split_tab_id.is_some() {
-            let gap = 6.0;
-            let half = ((full_web.size.width - gap) / 2.0).floor();
-            let right = CGRect::new(
-                CGPoint::new(full_web.origin.x + half + gap, full_web.origin.y),
-                CGSize::new(full_web.size.width - half - gap, full_web.size.height),
-            );
-            self.split_viewport.setFrame(right);
-            theme::style_view_layer(&self.split_viewport, Some(&self.palette.window_bg), None, if glass { 10.0 } else { 0.0 });
-            if let Some(wv) = self.split_tab_id.as_ref().and_then(|id| self.tabs.iter().find(|t| &t.id == id)).and_then(|t| t.web_view.clone()) {
-                wv.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), right.size));
+        if self.terminal.bottom {
+            if let Some(terminal) = &self.terminal.panel {
+                let frame = CGRect::new(CGPoint::new(full_web.origin.x,drawer_frame.origin.y),CGSize::new(full_web.size.width,(full_web.origin.y-drawer_frame.origin.y-6.).max(1.)));
+                terminal.panel.root.setFrame(frame);
+                terminal.panel.layout_size(frame.size);
             }
-            CGRect::new(full_web.origin, CGSize::new(half, full_web.size.height))
-        } else {
-            full_web
-        };
+        }
+        let web_frame = self.layout_split(full_web, glass);
         self.web_viewport.setFrame(web_frame);
+        self.sync_agent_overlays();
         theme::style_view_layer(
             &self.web_viewport,
             Some(&self.palette.window_bg),
             None,
             if glass { 10.0 } else { 0.0 },
         );
+        self.style_split_focus();
         if let Some(wv) = self.active_webview() {
             self.resize_inspector_page(&wv, self.web_viewport.bounds());
             wv.setNeedsLayout(true);
@@ -1878,6 +2231,16 @@ impl BrowserController {
                     changes.panel.layout_size(drawer_frame.size);
                 }
             }
+            SideKind::Terminal => {
+                if let Some(terminal) = &self.terminal.panel {
+                    terminal.panel.layout_size(drawer_frame.size);
+                }
+            }
+            SideKind::Files | SideKind::Code => {
+                if let Some(panel) = if self.side_kind == SideKind::Files { &self.developer.panel } else { &self.developer.code } {
+                    panel.panel.layout_size(drawer_frame.size);
+                }
+            }
             SideKind::T3(_) | SideKind::T3Launcher => {
                 if let Some(t3) = &self.t3_panel {
                     t3.panel.layout_size(drawer_frame.size);
@@ -1888,12 +2251,21 @@ impl BrowserController {
         self.layout_dock();
         self.drawer_host.setFrame(drawer_frame);
 
-        self.rebuild_tab_strip();
         self.render_inspector();
     }
 
     fn layout_right_buttons(&mut self) {
-        self.layout_all();
+        let _span = crate::perf::Span::new("layout_right_controls");
+        let rx = self.layout_right_controls();
+        let mut frame = self.tab_strip_container.frame();
+        let width = (rx - 8.0 - frame.origin.x).max(120.0);
+        if frame.size.width != width {
+            frame.size.width = width;
+            self.tab_strip_container.setFrame(frame);
+            if !self.tab_strip_container.isHidden() {
+                self.rebuild_tab_strip();
+            }
+        }
     }
 
     fn apply_rules_to_live(&self, rules: &WKContentRuleList) {
@@ -1925,7 +2297,7 @@ impl BrowserController {
         let left_w = if self.config.appearance.side_tabs && !self.zen { SIDE_TABS_WIDTH + gap.max(6.0) } else { 0.0 };
         let available = w - 2.0 * inset - dock_w - left_w;
         let preferred_width = self.side_kind.width();
-        let adaptive = matches!(self.side_kind, SideKind::Inspector | SideKind::ReviewPreview | SideKind::Changes | SideKind::T3(_) | SideKind::T3Launcher);
+        let adaptive = matches!(self.side_kind, SideKind::Inspector | SideKind::ReviewPreview | SideKind::Changes | SideKind::Terminal | SideKind::Files | SideKind::Code | SideKind::T3(_) | SideKind::T3Launcher);
         let min_page_width = if adaptive && drawer_open { 200.0 } else { 280.0 };
         let side_w = if adaptive {
             preferred_width.min((available - gap - min_page_width).max(160.0))
@@ -1934,7 +2306,8 @@ impl BrowserController {
         };
         let drawer_w = if drawer_open { side_w + gap } else { 0.0 };
         let web_w = (available - drawer_w).max(min_page_width);
-        let web = CGRect::new(CGPoint::new(inset + left_w, inset), CGSize::new(web_w, view_h));
+        let bottom = if self.terminal.bottom { (view_h*0.33).min(320.) + 6. } else {0.};
+        let web = CGRect::new(CGPoint::new(inset + left_w, inset+bottom), CGSize::new(web_w, view_h-bottom));
         let drawer_x = if drawer_open { inset + left_w + web_w + gap } else { w + 24.0 };
         let drawer = CGRect::new(CGPoint::new(drawer_x, inset), CGSize::new(side_w, view_h));
         (web, drawer)
@@ -1961,6 +2334,20 @@ impl BrowserController {
                 if let Some(changes) = &self.projects.changes {
                     changes.panel.layout_size(size);
                     theme::glass_set_content(&self.drawer_host, &changes.panel.root);
+                }
+                self.show_preview_badges();
+                self.schedule_preview_probe();
+            }
+            SideKind::Terminal => {
+                if let Some(terminal) = &self.terminal.panel {
+                    terminal.panel.layout_size(size);
+                    theme::glass_set_content(&self.drawer_host, &terminal.panel.root);
+                }
+            }
+            SideKind::Files | SideKind::Code => {
+                if let Some(panel) = if kind == SideKind::Files { &self.developer.panel } else { &self.developer.code } {
+                    panel.panel.layout_size(size);
+                    theme::glass_set_content(&self.drawer_host, &panel.panel.root);
                 }
             }
             SideKind::T3(_) | SideKind::T3Launcher => {
@@ -2041,6 +2428,9 @@ impl BrowserController {
     /// Opens / switches / closes the right side panel. The page card shrinks with a soft
     /// spring while the glass panel glides in; switching panels crossfades in place.
     fn set_side_panel(&mut self, kind: Option<SideKind>) {
+        if let Some(chat @ (SideKind::T3(_) | SideKind::T3Launcher)) = kind {
+            self.continuity.chat = Some(chat);
+        }
         self.cancel_review_share_on_panel_change(kind);
         if self.side_open && Some(self.side_kind) != kind
             && matches!(self.side_kind, SideKind::T3(_) | SideKind::T3Launcher)
@@ -2076,7 +2466,7 @@ impl BrowserController {
                         viewport.animator().setFrame(web);
                     },
                     Some(Box::new(|| {
-                        with_controller(|c| c.layout_all());
+                        with_controller(|c| c.layout_content());
                     })),
                 );
             }
@@ -2096,7 +2486,7 @@ impl BrowserController {
                         viewport.animator().setFrame(web);
                     },
                     Some(Box::new(|| {
-                        with_controller(|c| c.layout_all());
+                        with_controller(|c| c.layout_content());
                     })),
                 );
             }
@@ -2105,6 +2495,9 @@ impl BrowserController {
                     return;
                 }
                 self.side_open = false;
+                if self.focus_is_in(&host) {
+                    self.focus_page();
+                }
                 let (web, _) = self.content_frames(false);
                 let (_, drawer_open) = self.content_frames(true);
                 let exit = CGRect::new(CGPoint::new(drawer_open.origin.x + 40.0, drawer_open.origin.y), drawer_open.size);
@@ -2123,7 +2516,7 @@ impl BrowserController {
                                 host2.setAlphaValue(1.0);
                                 c.settings_panel = None;
                             }
-                            c.layout_all();
+                            c.layout_content();
                         });
                     })),
                 );
@@ -2135,13 +2528,15 @@ impl BrowserController {
     // ---- Floating search / address bar -------------------------------------------------------
 
     fn open_command_bar(&mut self, target_tab: Option<String>, query: &str) {
+        self.hide_tab_preview();
+        self.close_workspaces();
         self.close_command_bar();
         if let Some(sw) = self.switcher.take() {
             sw.dismiss();
         }
         let initial = match (&target_tab, query.is_empty()) {
             (_, false) => query.to_string(),
-            (Some(id), true) => self.tabs.iter().find(|t| &t.id == id).map(|t| t.url.clone()).unwrap_or_default(),
+            (Some(id), true) => self.tabs.iter().find(|t| &t.id == id && t.url!="about:blank").map(|t| t.url.clone()).unwrap_or_default(),
             (None, true) => String::new(),
         };
         let Some(root) = self.window.contentView() else { return };
@@ -2255,6 +2650,7 @@ impl BrowserController {
         }
         let scope = self.command_bar.as_ref().and_then(|b| b.scope);
         let q = q.trim().to_string();
+        let private = self.config.current_space == "private";
         let mut out: Vec<Suggestion> = Vec::new();
         if let Some(sc) = scope {
             out.push(Suggestion {
@@ -2267,7 +2663,7 @@ impl BrowserController {
             // Earlier visits on that site that match
             let site = host_of(sc.home).trim_start_matches("www.").to_string();
             let ql = q.to_lowercase();
-            for h in self.storage.search_history(&q, 40).unwrap_or_default() {
+            for h in if private { vec![] } else { self.storage.search_history(&q, 40).unwrap_or_default() } {
                 if out.len() >= 7 || !host_of(&h.url).ends_with(&site) || h.title.trim().is_empty() {
                     continue;
                 }
@@ -2295,7 +2691,7 @@ impl BrowserController {
                 });
             }
         } else if q.is_empty() {
-            for (url, title) in self.storage.list_favorites().into_iter().take(8) {
+            for (url, title) in (!private).then(|| self.storage.list_favorites()).unwrap_or_default().into_iter().take(8) {
                 out.push(Suggestion {
                     title: if title.is_empty() { url.clone() } else { title },
                     detail: short_host_or_title(&url),
@@ -2340,7 +2736,7 @@ impl BrowserController {
             }
             // Found by what the page said (local content index), with "today / yesterday" understood
             let (words, since) = content_query(&q);
-            if words.chars().count() >= 3 {
+            if !private && words.chars().count() >= 3 {
                 for hit in self.storage.search_pages(&words, 6, since) {
                     if out.len() >= 6 || out.iter().any(|s| s.target == hit.url) {
                         continue;
@@ -2356,7 +2752,7 @@ impl BrowserController {
                     });
                 }
             }
-            for h in self.storage.search_history(&q, 8).unwrap_or_default() {
+            for h in if private { vec![] } else { self.storage.search_history(&q, 8).unwrap_or_default() } {
                 let h_title = if h.title.trim().is_empty() { h.url.clone() } else { h.title.clone() };
                 let dup = out.iter().any(|s| s.target == h.url || s.title == h_title)
                     || self.tabs.iter().any(|t| t.url == h.url);
@@ -2373,7 +2769,13 @@ impl BrowserController {
             }
         }
         // Natural-language finding: "the github PR about auth from yesterday"
-        if scope.is_none() && !q.starts_with('>') && !q.starts_with('@') && q.split_whitespace().count() >= 3 {
+        if scope.is_none() && q.len() >= 2 && !q.starts_with(['>', '@']) && !q.contains("://") {
+            for (i, action) in self.command_suggestions(&q).into_iter().take(2).enumerate() {
+                out.insert((i+1).min(out.len()), action);
+            }
+            out.truncate(8);
+        }
+        if !private && scope.is_none() && !q.starts_with('>') && !q.starts_with('@') && q.split_whitespace().count() >= 3 {
             out.push(Suggestion {
                 title: format!("Ask AI to find “{q}”"),
                 detail: "Searches your tabs and recent pages".into(),
@@ -2383,7 +2785,7 @@ impl BrowserController {
             });
         }
         // Warm DNS for the likely destinations before Return is pressed
-        for sug in out.iter().take(3) {
+        for sug in out.iter().take(if private { 0 } else { 3 }) {
             let h = host_of(&self.config.resolve_omnibox_input(&sug.target));
             if !h.is_empty() && !sug.target.starts_with("cmd:") && !sug.target.starts_with("tab:") {
                 crate::passwords::dns_prefetch(h);
@@ -2447,19 +2849,19 @@ impl BrowserController {
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.pinned && t.space_id == cur)
+            .filter(|(_, t)| t.pinned && t.space_id == cur && !self.continuity.windows.contains_key(&t.id))
             .map(|(i, _)| i)
             .collect();
         let mut seen_groups: HashSet<&str> = HashSet::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
-            if tab.pinned || tab.space_id != cur {
+            if tab.pinned || tab.space_id != cur || self.continuity.windows.contains_key(&tab.id) {
                 continue;
             }
             match tab.group_id.as_deref().filter(|g| self.groups.iter().any(|x| x.id == *g)) {
                 Some(gid) => {
                     if seen_groups.insert(gid) {
                         for (tj, t) in self.tabs.iter().enumerate() {
-                            if t.group_id.as_deref() == Some(gid) && !t.pinned && t.space_id == cur {
+                            if t.group_id.as_deref() == Some(gid) && !t.pinned && t.space_id == cur && !self.continuity.windows.contains_key(&t.id) {
                                 out.push(tj);
                             }
                         }
@@ -2471,32 +2873,88 @@ impl BrowserController {
         out
     }
 
-    fn snapshot_tab(&self, tab_id: &str) {
-        let Some(wv) = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.web_view.clone()) else {
+    fn snapshot_tab(&mut self, tab_id: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let Some(generation) = tab.document_generation() else { return };
+        if tab.cached_thumb().is_none() {
+            crate::perf::enqueue(&mut self.deferred.thumbnails, tab_id, generation);
+            self.schedule_idle_work();
+        }
+    }
+
+    fn capture_tab_thumbnail(&mut self, id: String, generation: u64) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else { return };
+        if tab.document_generation() != Some(generation) || tab.cached_thumb().is_some() {
             return;
-        };
+        }
+        let Some(wv) = &tab.web_view else { return };
+        if unsafe { wv.isLoading() } {
+            return;
+        }
+        let in_flight = self.deferred.snapshot_in_flight.clone();
+        in_flight.set(true);
+        let span = std::rc::Rc::new(crate::perf::Span::new("snapshot"));
         let cfg = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(self.mtm) };
-        unsafe { cfg.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64(240.0))) };
-        let id = tab_id.to_string();
+        unsafe { cfg.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64(TAB_PREVIEW_WIDTH))) };
         let block = block2::RcBlock::new(move |img: *mut NSImage, _err: *mut objc2_foundation::NSError| {
-            if img.is_null() {
-                return;
-            }
-            let Some(img) = (unsafe { Retained::retain(img) }) else { return };
-            let id = id.clone();
-            with_controller(move |c| {
+            let _span = &span;
+            in_flight.set(false);
+            with_controller(|c| {
+                c.schedule_idle_work();
+                let Some(img) = (unsafe { Retained::retain(img) }) else { return };
+                let Some(tab) = c.tabs.iter_mut().find(|t| t.id == id && t.document_generation() == Some(generation)) else {
+                    return;
+                };
                 if let Some(sw) = c.switcher.as_ref() {
                     sw.update_thumb(&id, &img);
                 }
-                if let Some(t) = c.tabs.iter_mut().find(|t| t.id == id) {
-                    t.thumb = Some(img);
+                if let Some(card) = c.tab_hover.card.as_ref().filter(|card| card.tab_id == id) {
+                    card.set_snapshot(Some(&img));
                 }
+                tab.thumb = Some((generation, img));
             });
         });
         unsafe { wv.takeSnapshotWithConfiguration_completionHandler(Some(&cfg), &block) };
     }
 
+    fn schedule_idle_work(&mut self) {
+        let waiting_for_thumbnail = !self.deferred.snapshot_in_flight.get() && !self.deferred.thumbnails.is_empty();
+        if self.deferred.scheduled || !(waiting_for_thumbnail || !self.deferred.index.is_empty() || !self.deferred.writes.is_empty()) {
+            return;
+        }
+        self.deferred.scheduled = true;
+        crate::perf::after(crate::perf::INTERACTION_SETTLE, || {
+            with_controller(|c| c.run_idle_work());
+        });
+    }
+
+    fn run_idle_work(&mut self) {
+        self.deferred.scheduled = false;
+        if self.deferred.last_input.elapsed() >= crate::perf::INTERACTION_SETTLE {
+            if !self.deferred.snapshot_in_flight.get() {
+                if let Some((id, generation)) = self.deferred.thumbnails.pop_front() {
+                    self.capture_tab_thumbnail(id, generation);
+                }
+            }
+            if let Some((id, generation)) = self.deferred.index.pop_front() {
+                self.index_tab_text(&id, generation);
+            }
+            if let Some(write) = self.deferred.writes.pop_front() {
+                let (id, generation, url, title, text) = write;
+                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id && tab.document_generation() == Some(generation)) {
+                    let _span = crate::perf::Span::new("sqlite_fts");
+                    if self.storage.index_page(&url, &title, &text).is_ok() {
+                        tab.indexed_generation = Some(generation);
+                        tab.indexed_at = Instant::now();
+                    }
+                }
+            }
+        }
+        self.schedule_idle_work();
+    }
+
     fn open_switcher(&mut self, delta: isize) {
+        self.hide_tab_preview();
         if let Some(sw) = self.switcher.as_mut() {
             sw.step(delta);
             return;
@@ -2526,7 +2984,7 @@ impl BrowserController {
                     tab_id: t.id.clone(),
                     title: if t.title.trim().is_empty() { short_host_or_title(&t.url) } else { t.title.clone() },
                     favicon: self.favicons.get(&host_of(&t.url)).cloned(),
-                    thumb: t.thumb.clone(),
+                    thumb: t.cached_thumb().cloned(),
                     sleeping: t.web_view.is_none(),
                     group,
                 }
@@ -2588,6 +3046,7 @@ impl BrowserController {
         let target: &objc2::runtime::AnyObject = &self.action_target;
         let menu = NSMenu::new(mtm);
         let base = strip_idx as isize * 1000;
+        menu.addItem(&context_item(mtm,"Move tab to new window",Some("app-window"),sel!(onTabMenu:),base+16,target));
         menu.addItem(&context_item(mtm, "Add to new group", Some("folder-plus"), sel!(onTabMenu:), base, target));
         if !self.groups.is_empty() {
             let sub = NSMenu::new(mtm);
@@ -2610,6 +3069,19 @@ impl BrowserController {
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&context_item(mtm, if tab.pinned { "Unpin tab" } else { "Pin tab" }, Some(if tab.pinned { "pin-off" } else { "pin" }), sel!(onTabMenu:), base + 4, target));
+        if tab.space_id != "private" {
+            let sub = NSMenu::new(mtm);
+            let grant = self.agent.allowed(&tab.id,&tab.url);
+            for (i,label) in ["Stop and block this tab","Read only","Allow interaction"].iter().enumerate() {
+                let item = context_item(mtm,label,None,sel!(onTabMenu:),base+13+i as isize,target);
+                if (i==1 && grant==Some(false)) || (i==2 && grant==Some(true)) {item.setState(1);}
+                sub.addItem(&item);
+            }
+            let holder = context_item(mtm,"Browser agents on this site",Some("bot"),sel!(onTabMenu:),-1,target);
+            unsafe {holder.setAction(None)};
+            holder.setSubmenu(Some(&sub));
+            menu.addItem(&holder);
+        }
         let fav = self.storage.is_favorite(&tab.url);
         menu.addItem(&context_item(mtm, if fav { "Remove from favorites" } else { "Add to favorites" }, Some("star"), sel!(onTabMenu:), base + 7, target));
         let host = host_of(&tab.url).trim_start_matches("www.").to_string();
@@ -2663,6 +3135,13 @@ impl BrowserController {
     }
 
     fn rebuild_tab_strip(&mut self) {
+        if self.strip_batch {
+            self.strip_dirty = true;
+            return;
+        }
+        let _span = crate::perf::Span::new("strip");
+        crate::perf::strip_update();
+        self.tab_title_buttons.clear();
         if self.config.appearance.side_tabs && !self.zen {
             self.tab_btn_ids.clear();
             self.group_btn_ids.clear();
@@ -2681,7 +3160,8 @@ impl BrowserController {
         let strip_w = self.tab_strip_container.bounds().size.width;
         let item_h: CGFloat = 28.0;
         let item_y = (strip_h - item_h) / 2.0;
-        let target_obj: &objc2::runtime::AnyObject = &self.action_target;
+        let target_retained = self.action_target.clone();
+        let target_obj: &objc2::runtime::AnyObject = &target_retained;
         let show_groups = self.config.appearance.show_tab_groups;
         let is_dark = self.palette.is_dark;
 
@@ -2695,7 +3175,7 @@ impl BrowserController {
         let mut emitted: HashSet<String> = HashSet::new();
         let cur_space = self.config.current_space.clone();
         for (ti, tab) in self.tabs.iter().enumerate() {
-            if tab.pinned || tab.space_id != cur_space {
+            if tab.pinned || tab.space_id != cur_space || self.continuity.windows.contains_key(&tab.id) {
                 continue;
             }
             let gidx = tab
@@ -2710,7 +3190,7 @@ impl BrowserController {
                         seq.push(Item::Group(gi));
                         let collapsed = self.groups[gi].collapsed;
                         for (tj, t) in self.tabs.iter().enumerate() {
-                            if t.group_id.as_deref() != Some(gid.as_str()) || t.pinned || t.space_id != cur_space {
+                            if t.group_id.as_deref() != Some(gid.as_str()) || t.pinned || t.space_id != cur_space || self.continuity.windows.contains_key(&t.id) {
                                 continue;
                             }
                             let is_active = self.active_tab_id.as_deref() == Some(t.id.as_str());
@@ -2756,7 +3236,7 @@ impl BrowserController {
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.pinned && t.space_id == cur_space)
+            .filter(|(_, t)| t.pinned && t.space_id == cur_space && !self.continuity.windows.contains_key(&t.id))
             .map(|(i, _)| i)
             .collect();
         let pinned_w: CGFloat = if pinned.is_empty() { 0.0 } else { pinned.len() as CGFloat * 34.0 + 8.0 };
@@ -2771,6 +3251,8 @@ impl BrowserController {
         let mut span: Option<(String, CGFloat)> = None; // (hex, start_x) of the open group span
         let mut spans: Vec<(String, CGFloat, CGFloat)> = Vec::new();
         let mut views: Vec<Retained<NSView>> = Vec::new();
+        let split_pair = self.split_pair.clone();
+        let mut split_drawn = false;
 
         // Pinned tabs: icon only, always first
         for &ti in &pinned {
@@ -2800,6 +3282,9 @@ impl BrowserController {
                 b.setTarget(Some(target_obj));
                 b.setAction(Some(sel!(onSelectTab:)));
                 b.setMenu(Some(&self.tab_menu(tag as usize, tab)));
+            }
+            if self.agent.controls(&tab.id) {
+                crate::agent_overlay::add_tab_dot(&b, 1.0);
             }
             views.push(b.into_super().into_super());
             x += 34.0;
@@ -2858,6 +3343,27 @@ impl BrowserController {
                     x += w + 4.0;
                 }
                 Item::Tab(ti) => {
+                    // The two tabs of a split share one chip, at the first one's position
+                    if let Some((l, r)) = split_pair.as_ref().filter(|(l, r)| *l == self.tabs[ti].id || *r == self.tabs[ti].id) {
+                        if split_drawn {
+                            continue;
+                        }
+                        let w = tab_w * 2.0 + 2.0;
+                        if x + w > strip_w - plus_w {
+                            continue;
+                        }
+                        if let Some((hex, sx)) = span.take() {
+                            spans.push((hex, sx, x - 2.0));
+                        }
+                        let chip = self.split_chip(l, r, CGRect::new(CGPoint::new(x, item_y), CGSize::new(w, item_h)));
+                        if self.active_tab_id.as_deref().is_some_and(|a| a == l || a == r) {
+                            active_placed = true;
+                        }
+                        views.push(chip);
+                        x += w + 2.0;
+                        split_drawn = true;
+                        continue;
+                    }
                     let tab = &self.tabs[ti];
                     let is_active_tab = self.active_tab_id.as_deref() == Some(tab.id.as_str());
                     // Always keep room for the active tab when the row overflows
@@ -2886,6 +3392,9 @@ impl BrowserController {
                         CGRect::new(CGPoint::new(x, item_y), CGSize::new(tab_w, item_h)),
                         is_active,
                     );
+                    if is_active {
+                        theme::style_view_layer(&chip,Some(&self.palette.muted_bg),None,8.0);
+                    }
                     let raw_title = if tab.title.trim().is_empty() {
                         short_host_or_title(&tab.url)
                     } else {
@@ -2954,6 +3463,7 @@ impl BrowserController {
                     }
                     unsafe { title_btn.setMenu(Some(&self.tab_menu(tag as usize, tab))) };
                     chip.addSubview(&title_btn);
+                    self.tab_title_buttons.insert(tab.id.clone(), title_btn);
 
                     {
                         let close_btn = NSButton::initWithFrame(
@@ -2973,8 +3483,12 @@ impl BrowserController {
                             close_btn.setTarget(Some(target_obj));
                             close_btn.setAction(Some(sel!(onCloseTabBtn:)));
                         }
+                        crate::hover::attach(&close_btn);
                         chip.set_close_button(&close_btn);
                         chip.addSubview(&close_btn);
+                    }
+                    if self.agent.controls(&tab.id) {
+                        crate::agent_overlay::add_tab_dot(&chip, 19.0);
                     }
                     views.push(objc2::rc::Retained::into_super(chip));
                     x += tab_w + 2.0;
@@ -3018,6 +3532,7 @@ impl BrowserController {
             add_btn.setTarget(Some(target_obj));
             add_btn.setAction(Some(sel!(onNewTab:)));
         }
+        crate::hover::attach(&add_btn);
         self.tab_strip_container.addSubview(&add_btn);
 
         self.request_missing_favicons();
@@ -3070,11 +3585,6 @@ impl BrowserController {
         };
         self.btn_focus.setToolTip(Some(&NSString::from_str(&focus_tip)));
         self.btn_settings.setContentTintColor(Some(if self.side_open && self.side_kind == SideKind::Settings {
-            &self.palette.accent
-        } else {
-            &self.palette.text_secondary
-        }));
-        self.btn_ai.setContentTintColor(Some(if self.side_open && self.side_kind == SideKind::Ai {
             &self.palette.accent
         } else {
             &self.palette.text_secondary
@@ -3153,13 +3663,20 @@ impl BrowserController {
     }
 
     fn refresh_ram_badge(&self) {
-        let active_count = self.tabs.iter().filter(|t| t.web_view.is_some()).count();
-        let stats = memory::collect_memory_stats(active_count, self.tabs.len());
-        let text = format!(
-            "{:.0} MB · {}/{} live",
-            stats.browser_rss_mb, stats.active_webviews, stats.total_tabs
-        );
-        self.ram_badge.setStringValue(&NSString::from_str(&text));
+        if self.ram_badge.isHidden() {
+            return;
+        }
+        let bytes = self.memory_sample.footprint_bytes();
+        let live = self.tabs.iter().filter(|t| t.web_view.is_some()).count();
+        let text = if bytes == 0 {
+            format!("— MB · {live}/{}", self.tabs.len())
+        } else {
+            format!("{:.0} MB · {live}/{}", bytes as f64 / (1024.0 * 1024.0), self.tabs.len())
+        };
+        let text = NSString::from_str(&text);
+        if self.ram_badge.stringValue() != text {
+            self.ram_badge.setStringValue(&text);
+        }
     }
 
     fn ensure_tab_awake(&mut self, tab_id: &str) -> Option<Retained<WKWebView>> {
@@ -3170,7 +3687,7 @@ impl BrowserController {
         let frame = self.web_viewport.bounds();
         let delegate = VeloxWebDelegate::new(self.mtm, tab_id.to_string(), false);
         let space = self.tabs[idx].space_id.clone();
-        let store = self.space_data_store(&space);
+        let store = self.agent.isolated_store(tab_id).or_else(||self.preview_data_store(tab_id)).or_else(|| self.space_data_store(&space));
         let wv = webview::build_tab_webview(
             self.mtm,
             frame,
@@ -3183,6 +3700,8 @@ impl BrowserController {
         if self.tabs[idx].muted {
             webview::run_js_void(&wv, &mute_js(true));
         }
+        self.install_agent_recorder(tab_id, &wv);
+        self.install_preview_errors(tab_id, &wv);
         let url_str = self.tabs[idx].url.clone();
         if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(&url_str)) {
             let req = NSURLRequest::requestWithURL(&ns_url);
@@ -3204,6 +3723,29 @@ impl BrowserController {
             Some(u) if !u.trim().is_empty() => self.config.resolve_omnibox_input(&u),
             _ => self.config.privacy.homepage_url.clone(),
         };
+        self.open_tab_resolved(resolved, group_id, activate, self.config.current_space.clone())
+    }
+
+    fn open_tab_resolved(
+        &mut self,
+        resolved: String,
+        group_id: Option<String>,
+        activate: bool,
+        space_id: String,
+    ) -> TabSummary {
+        let in_current_space = space_id == self.config.current_space;
+        let id = self.allocate_tab(resolved, group_id, space_id);
+        if in_current_space && (activate || self.active_tab_id.is_none()) {
+            self.activate_tab(&id);
+        } else {
+            // A new background tab starts as metadata.
+            self.rebuild_tab_strip();
+            self.refresh_ram_badge();
+        }
+        self.persist_session();
+        self.tab_summary(&id).expect("newly created tab")
+    }
+    fn allocate_tab(&mut self, resolved: String, group_id: Option<String>, space_id: String) -> String {
         let id = format!("tab_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         self.tabs.push(TabEntry {
             id: id.clone(),
@@ -3215,26 +3757,29 @@ impl BrowserController {
             web_view: None,
             delegate: None,
             thumb: None,
-            space_id: self.config.current_space.clone(),
+            indexed_generation: None,
+            indexed_at: Instant::now(),
+            space_id,
             muted: false,
             audible: false,
             last_active_unix: now_unix(),
         });
-        if activate || self.active_tab_id.is_none() {
-            self.activate_tab(&id);
-        } else {
-            // Keep non-activated background tabs hibernated if over max_active_webviews!
-            self.rebuild_tab_strip();
-            self.refresh_ram_badge();
-        }
-        self.persist_session();
-        self.tab_summary(&id).expect("newly created tab")
+        id
     }
 
     fn activate_tab(&mut self, tab_id: &str) -> bool {
+        self.reattach_window(tab_id);
+        let _span = crate::perf::Span::new("activate_tab");
+        if crate::perf::enabled() {
+            let warm = self.tabs.iter().any(|t| t.id == tab_id && t.web_view.is_some());
+            crate::perf::event("activate_begin", format_args!("warm={warm}"));
+        }
+        self.deferred.last_input = Instant::now();
+        self.hide_tab_preview();
         if !self.tabs.iter().any(|t| t.id == tab_id) {
             return false;
         }
+        if self.active_tab_id.as_deref()!=Some(tab_id) { self.sample_scroll(); }
         if self.inspector_is_open() && self.active_tab_id.as_deref() != Some(tab_id) {
             self.reset_inspector_capture("Pick an element on the page.");
         }
@@ -3244,17 +3789,21 @@ impl BrowserController {
             if self.tabs[prev_idx].id != tab_id {
                 self.tabs[prev_idx].last_active = Instant::now();
                 let prev_id = self.tabs[prev_idx].id.clone();
+                // Moving focus between the two halves of a split: no fade, no pause
+                let same_split = self.split_contains(&prev_id) && self.split_contains(tab_id);
                 self.snapshot_tab(&prev_id);
-                self.index_tab_text(&prev_id);
+                self.queue_tab_index(&prev_id);
                 let prev_is_mini = self.mini.as_ref().is_some_and(|m| m.tab_id == prev_id);
                 if self.config.memory.auto_pip && self.tabs[prev_idx].audible && !prev_is_mini {
                     self.pending_mini = Some(prev_id.clone());
-                } else if self.config.memory.pause_background_media && self.tabs[prev_idx].audible && self.split_tab_id.as_deref() != Some(prev_id.as_str()) {
+                } else if self.config.memory.pause_background_media && self.tabs[prev_idx].audible && !same_split {
                     if let Some(ref wv) = self.tabs[prev_idx].web_view {
                         unsafe { wv.pauseAllMediaPlaybackWithCompletionHandler(None) };
                     }
                 }
-                anim::crossfade(&self.web_viewport, 0.18);
+                if !same_split {
+                    anim::crossfade(&self.web_viewport, 0.18);
+                }
                 if !prev_is_mini {
                     if let Some(ref wv) = self.tabs[prev_idx].web_view {
                         wv.removeFromSuperview();
@@ -3265,11 +3814,9 @@ impl BrowserController {
         if let Some(ed) = self.group_editor.take() {
             ed.popover.close();
         }
-        if self.split_tab_id.as_deref() == Some(tab_id) {
-            self.close_split();
-        }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             t.last_active_unix = now_unix();
+            t.last_active = Instant::now();
         }
         self.active_tab_id = Some(tab_id.to_string());
         if let Some(p) = self.mini_placeholder.take() {
@@ -3284,23 +3831,33 @@ impl BrowserController {
                 objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
                     | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
             );
-            if unsafe { wv.superview() }.is_none() {
+            if !unsafe { wv.superview() }.is_some_and(|s| std::ptr::eq(&*s, &*self.web_viewport)) {
+                // (it may be coming from the split pane)
+                wv.removeFromSuperview();
                 self.web_viewport.addSubview(&wv);
             }
+            self.split_tab_id.take_if(|p| p == tab_id);
+            self.sync_split();
             self.resize_inspector_page(&wv, self.web_viewport.bounds());
             wv.setNeedsLayout(true);
             wv.setNeedsDisplay(true);
             self.window.displayIfNeeded();
             let _ = self.window.makeFirstResponder(Some(&wv));
+            crate::perf::event("tab_visible", format_args!(""));
         }
-        self.enforce_hibernation_policy();
         self.rebuild_tab_strip();
         self.refresh_top_bar_state();
         self.refresh_ram_badge();
         if let Some(id) = self.pending_mini.take() {
             self.open_mini(&id);
         }
+        self.refresh_preview_pill();
+        if self.dev_preview.tabs.contains_key(tab_id) {
+            self.schedule_preview_probe();
+        }
         self.render_inspector();
+        self.sync_agent_overlays();
+        if self.review_is_open() {self.render_review();}
         true
     }
 
@@ -3308,7 +3865,7 @@ impl BrowserController {
         let Some(pos) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return false;
         };
-        if self.split_tab_id.as_deref() == Some(tab_id) {
+        if self.split_contains(tab_id) {
             self.close_split();
         }
         if self.mini.as_ref().is_some_and(|m| m.tab_id == tab_id) {
@@ -3316,8 +3873,15 @@ impl BrowserController {
                 let _ = m.close();
             }
         }
+        self.continuity.scroll.remove(tab_id);
+        self.continuity.pending.remove(tab_id);
+        self.reattach_window(tab_id);
+        let isolated = self.agent.isolated(tab_id);
+        self.agent.remove_tab(tab_id);
         let mut removed = self.tabs.remove(pos);
-        if !removed.url.is_empty() {
+        self.agent_tab_requests.remove(tab_id);
+        let preview = self.dev_preview.tabs.remove(tab_id).is_some();
+        if !removed.url.is_empty() && !preview && !isolated {
             self.closed_tabs.push(ClosedTab {
                 url: removed.url.clone(),
                 title: removed.title.clone(),
@@ -3336,17 +3900,17 @@ impl BrowserController {
         removed.delegate = None;
 
         let cur = self.config.current_space.clone();
-        let space_has_tabs = self.tabs.iter().any(|t| t.space_id == cur);
+        let space_has_tabs = self.tabs.iter().any(|t| t.space_id == cur && !self.continuity.windows.contains_key(&t.id));
         if !space_has_tabs {
-            let home = self.config.privacy.homepage_url.clone();
+            let home = if cur=="private" {"about:blank".into()} else {self.config.privacy.homepage_url.clone()};
             self.active_tab_id = None;
             self.open_tab(Some(home), None, true);
         } else if self.active_tab_id.as_deref() == Some(tab_id) {
             // Next tab in the same space (to the right, else to the left)
             let next_id = self.tabs[pos.min(self.tabs.len())..]
                 .iter()
-                .find(|t| t.space_id == cur)
-                .or_else(|| self.tabs[..pos.min(self.tabs.len())].iter().rev().find(|t| t.space_id == cur))
+                .find(|t| t.space_id == cur && !self.continuity.windows.contains_key(&t.id))
+                .or_else(|| self.tabs[..pos.min(self.tabs.len())].iter().rev().find(|t| t.space_id == cur && !self.continuity.windows.contains_key(&t.id)))
                 .map(|t| t.id.clone())
                 .unwrap_or_default();
             self.active_tab_id = None;
@@ -3381,84 +3945,144 @@ impl BrowserController {
         Some(resolved)
     }
 
+    fn tab_can_hibernate(&self, tab: &TabEntry) -> bool {
+        !tab.pinned
+            && !tab.audible
+            && self.active_tab_id.as_deref() != Some(&tab.id)
+            && self.split_tab_id.as_deref() != Some(&tab.id)
+            && !self.mini.as_ref().is_some_and(|mini| mini.tab_id == tab.id)
+            && !self.continuity.windows.contains_key(&tab.id)
+            && !self.agent.controls(&tab.id)
+            && !self.agent_tab_requests.get(&tab.id).is_some_and(|request| std::rc::Rc::strong_count(request) > 1)
+            && tab.web_view.as_ref().is_some_and(|view| !webview::is_playing_audio(view))
+    }
+
     fn hibernate_tab(&mut self, tab_id: &str) -> bool {
-        if self.active_tab_id.as_deref() == Some(tab_id) {
-            return false;
-        }
-        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return false;
-        };
-        if let Some(wv) = self.tabs[idx].web_view.take() {
+        self.hibernate_tabs(std::iter::once(tab_id)) > 0
+    }
+
+    fn hibernate_tabs<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) -> usize {
+        let mut count = 0;
+        let mut redraw_strip = false;
+        for id in ids {
+            let Some(idx) = self.tabs.iter().position(|tab| tab.id == id && self.tab_can_hibernate(tab)) else {
+                continue;
+            };
+            let tab = &mut self.tabs[idx];
+            let old_url = tab.url.clone();
+            let old_title = tab.title.clone();
+            let Some(wv) = tab.web_view.take() else { continue };
+            if tab.thumb.as_ref().is_some_and(|(generation, _)| Some(*generation) != tab.document_generation()) {
+                tab.thumb = None;
+            }
             unsafe {
-                if let Some(u) = wv.URL().and_then(|u| u.absoluteString()) {
-                    self.tabs[idx].url = u.to_string();
+                if let Some(url) = wv.URL().and_then(|u| u.absoluteString()) {
+                    tab.url = url.to_string();
                 }
-                if let Some(t) = wv.title() {
-                    let ts = t.to_string();
-                    if !ts.is_empty() {
-                        self.tabs[idx].title = ts;
-                    }
+                if let Some(title) = wv.title().map(|t| t.to_string()).filter(|t| !t.is_empty()) {
+                    tab.title = title;
                 }
                 wv.stopLoading();
             }
             wv.removeFromSuperview();
-            self.tabs[idx].delegate = None;
-            self.rebuild_tab_strip();
-            self.refresh_ram_badge();
-            return true;
-        }
-        false
-    }
-
-    fn hibernate_all_inactive(&mut self) -> usize {
-        let ids: Vec<String> = self
-            .tabs
-            .iter()
-            .filter(|t| {
-                self.active_tab_id.as_deref() != Some(t.id.as_str()) && t.web_view.is_some()
-            })
-            .map(|t| t.id.clone())
-            .collect();
-        let mut count = 0;
-        for id in ids {
-            if self.hibernate_tab(&id) {
-                count += 1;
+            tab.delegate = None;
+            if let Some(button) = self.tab_title_buttons.get(id) {
+                if tab.title == old_title && tab.url == old_url {
+                    button.setAlphaValue(0.72);
+                    let title = if tab.title.trim().is_empty() { short_host_or_title(&tab.url) } else { tab.title.clone() };
+                    button.setToolTip(Some(&NSString::from_str(&format!("{title}\nSleeping — click to wake"))));
+                    unsafe { button.setMenu(Some(&self.tab_menu(button.tag() as usize, &self.tabs[idx]))) };
+                } else {
+                    redraw_strip = true;
+                }
             }
+            count += 1;
+        }
+        if redraw_strip {
+            self.rebuild_tab_strip();
+        }
+        if count > 0 {
+            self.refresh_ram_badge();
         }
         count
     }
 
+    fn hibernate_all_inactive(&mut self) -> usize {
+        let ids: Vec<_> = self.tabs.iter().filter(|t| self.tab_can_hibernate(t)).map(|t| t.id.clone()).collect();
+        self.hibernate_tabs(ids.iter().map(String::as_str))
+    }
+
     fn enforce_hibernation_policy(&mut self) {
-        let now = Instant::now();
-        let candidates: Vec<HibernationCandidate> = self
-            .tabs
-            .iter()
-            .map(|t| HibernationCandidate {
-                tab_id: t.id.clone(),
-                // Never put the visible, split, or audio-playing tabs to sleep
-                is_active: self.active_tab_id.as_deref() == Some(t.id.as_str())
-                    || self.split_tab_id.as_deref() == Some(t.id.as_str())
-                    || self.mini.as_ref().is_some_and(|m| m.tab_id == t.id)
-                    || t.audible,
-                is_live: t.web_view.is_some(),
-                pinned: t.pinned,
-                idle_secs: now.saturating_duration_since(t.last_active).as_secs(),
-            })
-            .collect();
-        let victims = memory::select_tabs_to_hibernate(
-            &candidates,
-            self.config.memory.auto_hibernate_secs,
-            self.config.memory.max_active_webviews,
-        );
-        for id in victims {
-            self.hibernate_tab(&id);
+        let budget = self.config.memory.budget_gib.max(1).saturating_mul(1024 * 1024 * 1024);
+        let footprint = self.memory_sample.footprint_bytes();
+        let pressure = self.config.memory.sleep_on_memory_pressure && self.memory_sample.pressure >= 2;
+        if footprint < budget - budget / 20 && !pressure {
+            return;
+        }
+
+        // Re-sample after each batch because a WebKit process can serve multiple tabs.
+        let mut candidates: Vec<_> = self.tabs.iter().filter(|t| self.tab_can_hibernate(t)).collect();
+        candidates.sort_by_key(|t| t.last_active);
+        let mut estimated = footprint;
+        let target = budget - budget / 10;
+        let mut victims = Vec::new();
+        for tab in candidates.into_iter().take(4) {
+            let pid = tab.web_view.as_ref().and_then(|view| webview::web_process_id(view));
+            let other_live_views = self.tabs.iter().filter(|other| other.id != tab.id
+                && other.web_view.as_ref().and_then(|view| webview::web_process_id(view)) == pid
+                && !victims.contains(&other.id));
+            if let Some(process) = pid.filter(|_| other_live_views.count() == 0).and_then(|pid| self.memory_sample.webkit.get(&pid)) {
+                estimated = estimated.saturating_sub(process.footprint);
+            }
+            victims.push(tab.id.clone());
+            if !pressure && estimated <= target {
+                break;
+            }
+        }
+        if self.hibernate_tabs(victims.iter().map(String::as_str)) > 0 {
+            crate::perf::after(std::time::Duration::from_secs(1), || {
+                with_controller(|c| c.request_memory_sample());
+            });
         }
     }
 
+    fn request_memory_sample(&mut self) {
+        if self.memory_sampling {
+            return;
+        }
+        self.memory_sampling = true;
+        let views = self.tabs.iter().filter_map(|tab| tab.web_view.clone())
+            .chain(self.popups.iter().map(|popup| popup.web_view.clone()))
+            .chain(self.app_panels.values().map(|(panel, _)| panel.web_view.clone()))
+            .chain(self.peek.iter().map(|(peek, _)| peek.web_view.clone()))
+            .chain(self.t3_panel.iter().map(|panel| panel.panel.web_view.clone()))
+            .chain(self.inspector.panel.iter().map(|panel| panel.panel.web_view.clone()))
+            .chain(self.review.panel.iter().map(|panel| panel.panel.web_view.clone()))
+            .chain(self.projects.changes.iter().map(|panel| panel.panel.web_view.clone()))
+            .chain(self.workspace_ui.overlay.iter().map(|overlay| overlay.view.clone()))
+            .chain(std::iter::once(self.ai_drawer.web.clone()));
+        let pids = {
+            let _span = crate::perf::Span::new("memory_attribution");
+            webview::process_ids(views)
+        };
+        std::thread::spawn(move || {
+            let _span = crate::perf::Span::new("memory_sample");
+            let sample = MemorySample::collect(pids);
+            DispatchQueue::main().exec_async(move || {
+                with_controller(|c| {
+                    c.memory_sampling = false;
+                    crate::perf::event("footprint", format_args!("bytes={} helpers={}", sample.footprint_bytes(), sample.webkit.len()));
+                    c.memory_sample = sample;
+                    c.refresh_ram_badge();
+                    c.enforce_hibernation_policy();
+                });
+            });
+        });
+    }
+
     fn maintenance_tick(&mut self) {
-        self.check_memory_pressure();
-        self.enforce_hibernation_policy();
-        self.refresh_ram_badge();
+        crate::perf::event("t3_probe", format_args!("ready={}", self.t3_launcher.status == T3Status::Ready));
+        self.request_memory_sample();
     }
 
     fn create_tab_group(&mut self, name: &str) -> TabGroupRecord {
@@ -3545,6 +4169,7 @@ impl BrowserController {
 
     /// Opens the color / icon / name popover anchored under the group's chip.
     fn open_group_editor(&mut self, group_id: &str) -> bool {
+        self.hide_tab_preview();
         if let Some(ed) = self.group_editor.take() {
             ed.popover.close();
         }
@@ -3621,6 +4246,22 @@ impl BrowserController {
         if self.ai_drawer.busy {
             return;
         }
+        let task = if label == prompt {
+            match prompt.split_whitespace().next() {
+                Some("/code") => "coding", Some("/research") => "research", Some("/debug") => "debug",
+                Some("/summarize") => "summary", _ => "chat"
+            }
+        } else if label.contains("style") || label.contains("focus mode") { "coding" }
+          else if label.starts_with("Summarize") || label == "Key points" { "summary" }
+          else { "chat" };
+        let cli = self.assistant_for(task);
+        if cli != self.ai_drawer.selected_cli_id() {
+            let Some(i) = self.discovered_clis.iter().position(|p| p.id == cli) else {
+                self.ai_drawer.note("Choose an available assistant in AI Providers."); return;
+            };
+            self.ai_drawer.new_chat();
+            self.ai_drawer.pick_cli(i,&self.palette);
+        }
         self.ai_drawer.last_request = Some((prompt.clone(), label.clone()));
         self.ai_drawer.set_busy(&label);
         self.start_ai_run(prompt);
@@ -3650,8 +4291,10 @@ impl BrowserController {
     }
 
     fn start_ai_run(&mut self, prompt: String) {
-        let full_prompt = format!("{}{}", self.space_ai_preamble(), self.ai_drawer.compose_prompt(&prompt));
+
         let cli_id = self.ai_drawer.selected_cli_id();
+        let message = self.ai_drawer.compose_prompt(&prompt);
+        let full_prompt = format!("{}{}",self.space_ai_preamble(),message);
         let mut ai_cfg = self.config.ai.clone();
         ai_cfg.include_page_text = self.ai_drawer.context_on;
         if self.ai_drawer.all_tabs {
@@ -3675,13 +4318,14 @@ impl BrowserController {
                                 let css = ai_cli::extract_css_block(&resp.output);
                                 c.ai_drawer.set_response("", &resp.output, css, h);
                             }
-                            Err(err) => c.ai_drawer.set_response("CLI error", &err, None, h),
+                            Err(err) => c.ai_drawer.set_response("Assistant error", &err, None, h),
                         }
                     });
                 });
             });
         };
-        if self.ai_drawer.context_on && self.ai_drawer.all_tabs {
+        if !self.ai_drawer.context_on { run(None); return; }
+        if self.ai_drawer.all_tabs {
             // "All tabs": every tab in this space — live text when awake, the saved text when asleep
             let ids: Vec<String> = self
                 .tabs
@@ -3808,10 +4452,11 @@ impl BrowserController {
     }
 
     fn persist_session(&self) {
+        let _span = crate::perf::Span::new("sqlite_session");
         let persisted: Vec<PersistedTab> = self
             .tabs
             .iter()
-            .filter(|t| t.space_id != "private")
+            .filter(|t| t.space_id != "private" && !self.agent.isolated(&t.id) && !self.dev_preview.tabs.contains_key(&t.id))
             .enumerate()
             .map(|(i, t)| PersistedTab {
                 id: t.id.clone(),
@@ -3820,11 +4465,13 @@ impl BrowserController {
                 title: t.title.clone(),
                 position: i as i64,
                 pinned: t.pinned,
-                scroll_y: 0.0,
+                scroll_y: self.continuity.scroll.get(&t.id).filter(|(url,_)| url == &t.url).map_or(0.0, |(_,y)| *y),
                 last_active_at: t.last_active_unix,
                 space_id: t.space_id.clone(),
             })
             .collect();
+        self.save_layouts(&persisted);
+        self.save_page_windows(&persisted);
         let _ = self.storage.save_session_tabs(&persisted);
         let _ = self.storage.save_tab_groups(&self.groups);
     }
@@ -3858,7 +4505,7 @@ impl BrowserController {
             theme: format!("{:?}", self.config.appearance.theme),
             accent_hex: self.config.appearance.accent_hex.clone(),
             focus_mods_master_enabled: self.config.focus_mods.master_enabled,
-            memory: memory::collect_memory_stats(active_webviews, self.tabs.len()),
+            memory: self.memory_sample.stats(active_webviews, self.tabs.len()),
             active_tab_id: self.active_tab_id.clone(),
             tab_groups_count: self.groups.len(),
             history_count: self.storage.history_count(),
@@ -3888,32 +4535,34 @@ pub fn maybe_https_upgrade(url_str: &str) -> Option<String> {
 
 pub fn on_open_target_blank(source_tab_id: &str, url: &str) {
     with_controller(|c| {
-        let gid = c
-            .tabs
-            .iter()
-            .find(|t| t.id == source_tab_id)
-            .and_then(|t| t.group_id.clone());
-        c.open_tab(Some(url.to_string()), gid, true);
+        c.open_related_tab(source_tab_id,url,true);
     });
 }
 
 pub fn on_tab_navigated(tab_id: &str, url: &str, title: &str, finished: bool) {
     with_controller(|c| {
-        let mut snapshot_after_load = false;
+        let mut chrome_changed = false;
         let is_active = c.active_tab_id.as_deref() == Some(tab_id);
         if let Some(tab) = c.tabs.iter_mut().find(|t| t.id == tab_id) {
             if !url.is_empty() {
-                if !finished && tab.url != url {
-                    tab.thumb = None; // stale picture of the previous page
+                if let Some(page)=c.continuity.windows.get(tab_id) {
+                    if page.field.currentEditor().is_none(){page.field.setStringValue(&NSString::from_str(url));}
                 }
+                c.agent.origin_changed(tab_id,url);
+                chrome_changed = tab.url != url;
                 tab.url = url.to_string();
             }
-            snapshot_after_load = finished && !is_active && tab.web_view.is_some();
-            if !title.is_empty() {
+            if !title.is_empty() && tab.title != title {
+                chrome_changed = true;
                 tab.title = title.to_string();
+                if let Some(page) = c.continuity.windows.get(tab_id) {
+                    page.window.setTitle(&NSString::from_str(&page_window_title(title, &tab.space_id)));
+                }
             }
+            chrome_changed &= tab.space_id == c.config.current_space;
             if finished {
-                if tab.space_id != "private" && !tab.url.starts_with("velox:") {
+                if tab.space_id != "private" && !c.agent.isolated(tab_id) && !tab.url.starts_with("velox:") && !c.dev_preview.tabs.contains_key(tab_id) {
+                    let _span = crate::perf::Span::new("sqlite_visit");
                     let _ = c.storage.record_visit(&tab.url, &tab.title);
                 }
                 if let Some(ref wv) = tab.web_view {
@@ -3925,22 +4574,22 @@ pub fn on_tab_navigated(tab_id: &str, url: &str, title: &str, finished: bool) {
                     }
                     let (wv, url) = (wv.clone(), tab.url.clone());
                     c.request_page_favicon(&wv, &url);
-                    // Remember what the page said (local only) once it has settled
-                    let id = tab_id.to_string();
-                    let _ = DispatchQueue::main().after(
-                        dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(1500)).unwrap_or(dispatch2::DispatchTime::NOW),
-                        move || {
-                            with_controller(|c| c.index_tab_text(&id));
-                        },
-                    );
+
                 }
             }
         }
-        if snapshot_after_load {
-            c.snapshot_tab(tab_id);
+        if finished {
+            c.restore_scroll(tab_id);
+            c.queue_tab_index(tab_id);
+            if !is_active {
+                c.snapshot_tab(tab_id);
+            }
         }
         c.apply_site_prefs(tab_id);
         if finished && c.active_tab_id.as_deref() == Some(tab_id) {
+            static FIRST_CONTENT: std::sync::Once = std::sync::Once::new();
+            FIRST_CONTENT.call_once(|| crate::perf::event("first_content", format_args!("")));
+            crate::perf::event("content_ready", format_args!(""));
             c.remove_launch_cover();
         }
         if finished {
@@ -3948,10 +4597,11 @@ pub fn on_tab_navigated(tab_id: &str, url: &str, title: &str, finished: bool) {
                 webview::run_js_void(&m.web_view, &crate::mini_player::mini_js(true));
             }
         }
-        c.rebuild_tab_strip();
-        c.refresh_top_bar_state();
-        c.refresh_ram_badge();
+        if chrome_changed {
+            c.rebuild_tab_strip();
+        }
         if is_active {
+            c.refresh_top_bar_state();
             c.render_inspector();
         }
     });
@@ -4216,7 +4866,7 @@ fn handle_ipc_on_main(req: IpcRequest, reply: mpsc::Sender<IpcResponse>) {
                     if let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(u)) {
                         let req = NSURLRequest::requestWithURL(&ns_url);
                         let block = block2::RcBlock::new(|d: std::ptr::NonNull<objc2_web_kit::WKDownload>| {
-                            crate::downloads::track(MainThreadMarker::new().expect("main"), unsafe { d.as_ref() });
+                            crate::downloads::track(MainThreadMarker::new().expect("main"), unsafe { d.as_ref() }, false);
                         });
                         unsafe { wv.startDownloadUsingRequest_completionHandler(&req, &block) };
                     }
@@ -4314,32 +4964,40 @@ fn handle_ipc_on_main(req: IpcRequest, reply: mpsc::Sender<IpcResponse>) {
         }
         IpcRequest::GetPageContent { tab_id } => {
             let id = tab_id.or_else(|| c.active_tab_id.clone());
-            let wv = id.and_then(|tid| c.tabs.iter().find(|t| t.id == tid)?.web_view.clone());
-            if let Some(wv) = wv {
-                webview::extract_page_context_js(&wv, move |ctx| {
-                    let _ = reply.send(IpcResponse::success(ctx));
-                });
-            } else {
+            let Some((id, wv)) = id.and_then(|id| {
+                let wv = c.tabs.iter().find(|t| t.id == id)?.web_view.clone()?;
+                Some((id, wv))
+            }) else {
                 let _ = reply.send(IpcResponse::err("Target tab is hibernated or not found"));
-            }
+                return;
+            };
+            let request = c.agent_tab_requests.entry(id).or_default().clone();
+            webview::extract_page_context_js(&wv, move |ctx| {
+                let _guard = &request;
+                let _ = reply.send(IpcResponse::success(ctx));
+            });
         }
         IpcRequest::EvalJs { script, tab_id } => {
             let id = tab_id.or_else(|| c.active_tab_id.clone());
-            let wv = id.and_then(|tid| c.tabs.iter().find(|t| t.id == tid)?.web_view.clone());
-            if let Some(wv) = wv {
-                webview::eval_js_string(&wv, &script, move |res| match res {
-                    Ok(v) => {
-                        let parsed: serde_json::Value =
-                            serde_json::from_str(&v).unwrap_or(serde_json::Value::String(v));
-                        let _ = reply.send(IpcResponse::success(parsed));
-                    }
-                    Err(e) => {
-                        let _ = reply.send(IpcResponse::err(e));
-                    }
-                });
-            } else {
+            let Some((id, wv)) = id.and_then(|id| {
+                let wv = c.tabs.iter().find(|t| t.id == id)?.web_view.clone()?;
+                Some((id, wv))
+            }) else {
                 let _ = reply.send(IpcResponse::err("Target tab is hibernated or not found"));
-            }
+                return;
+            };
+            let request = c.agent_tab_requests.entry(id).or_default().clone();
+            webview::eval_js_string(&wv, &script, move |res| {
+                let _guard = &request;
+                let response = match res {
+                    Ok(value) => {
+                        let value = serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
+                        IpcResponse::success(value)
+                    }
+                    Err(error) => IpcResponse::err(error),
+                };
+                let _ = reply.send(response);
+            });
         }
         IpcRequest::ListFocusMods => {
             let _ = reply.send(IpcResponse::success(&c.config.focus_mods));
@@ -4391,8 +5049,8 @@ fn handle_ipc_on_main(req: IpcRequest, reply: mpsc::Sender<IpcResponse>) {
             }
         }
         IpcRequest::ListAiClis => {
-            c.discovered_clis = ai_cli::discover_ai_clis(&c.config.ai);
-            let _ = reply.send(IpcResponse::success(&c.discovered_clis));
+            c.cli_requests.push(reply);
+            c.discover_clis();
         }
         IpcRequest::AskAi {
             prompt,
@@ -4587,9 +5245,11 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
     // File / Tabs Menu
     let file_item = NSMenuItem::new(mtm);
     let file_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("File"));
+    add_menu_item(mtm, &file_menu, "New Window", sel!(onNewWindow:), "n", Some(target_obj), None);
     add_menu_item(mtm, &file_menu, "New Tab", sel!(onNewTab:), "t", Some(target_obj), None);
     add_menu_item(mtm, &file_menu, "Close Tab", sel!(onCloseTab:), "w", Some(target_obj), None);
-    add_menu_item(mtm, &file_menu, "Open Location", sel!(onFocusOmnibox:), "l", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "Cycle Browser Focus", sel!(onFocusOmnibox:), "l", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "Cycle Browser Focus", sel!(onFocusOmnibox:), "\u{f709}", Some(target_obj), Some(NSEventModifierFlags::empty()));
     add_menu_item(mtm, &file_menu, "Reload Page", sel!(onReload:), "r", Some(target_obj), None);
     file_menu.addItem(&NSMenuItem::separatorItem(mtm));
     add_menu_item(
@@ -4629,9 +5289,14 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
 
     // Browsing essentials
     add_menu_item(mtm, &file_menu, "Reopen Closed Tab", sel!(onReopenClosedTab:), "t", Some(target_obj), Some(cmd_shift));
-    add_menu_item(mtm, &file_menu, "Print…", sel!(onPrint:), "p", Some(target_obj), Some(cmd));
+    add_menu_item(mtm, &file_menu, "Quick Open…", sel!(onQuickOpen:), "p", Some(target_obj), Some(cmd));
+    add_menu_item(mtm, &file_menu, "Workspace Files", sel!(onFiles:), "", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "Open Local Preview", sel!(onLocalPreview:), "o", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &file_menu, "Print…", sel!(onPrint:), "p", Some(target_obj), Some(cmd_opt));
+    add_menu_item(mtm, &file_menu, "End Private Session", sel!(onEndPrivate:), "", Some(target_obj), None);
     add_menu_item(mtm, &file_menu, "New Private Tab", sel!(onPrivateMode:), "n", Some(target_obj), Some(cmd_shift));
-    add_menu_item(mtm, &file_menu, "New Space…", sel!(onNewSpace:), "", Some(target_obj), None);
+    add_menu_item(mtm, &file_menu, "Switch Workspace…", sel!(onWorkspacePalette:), "k", Some(target_obj), Some(cmd));
+    add_menu_item(mtm, &file_menu, "New Workspace…", sel!(onNewSpace:), "k", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &file_menu, "Copy Screenshot of Page", sel!(onScreenshot:), "s", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &edit_menu, "Find…", sel!(onFind:), "f", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &edit_menu, "Find Next", sel!(onFindNext:), "g", Some(target_obj), Some(cmd));
@@ -4639,6 +5304,9 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
 
     let view_item = NSMenuItem::new(mtm);
     let view_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("View"));
+    add_menu_item(mtm, &view_menu, "Agents", sel!(onAgents:), "a", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &view_menu, "Terminal", sel!(onTerminal:), "`", Some(target_obj), Some(NSEventModifierFlags::Control));
+    add_menu_item(mtm, &view_menu, "Send to agent…", sel!(onSendToAgent:), "j", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &view_menu, "Zoom In", sel!(onZoomIn:), "=", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &view_menu, "Zoom In", sel!(onZoomIn:), "+", Some(target_obj), Some(cmd));
     add_menu_item(mtm, &view_menu, "Zoom Out", sel!(onZoomOut:), "-", Some(target_obj), Some(cmd));
@@ -4646,17 +5314,19 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
     view_menu.addItem(&NSMenuItem::separatorItem(mtm));
     add_menu_item(mtm, &view_menu, "Reader", sel!(onReader:), "r", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &view_menu, "Zen Mode", sel!(onZen:), "\\", Some(target_obj), Some(cmd_shift));
-    add_menu_item(mtm, &view_menu, "Picture in Picture", sel!(onPip:), "p", Some(target_obj), Some(cmd_opt));
+    add_menu_item(mtm, &view_menu, "Picture in Picture", sel!(onPip:), "p", Some(target_obj), Some(cmd_opt | cmd_shift));
     add_menu_item(mtm, &view_menu, "Mini Player", sel!(onMiniPlayer:), "m", Some(target_obj), Some(NSEventModifierFlags::Command | NSEventModifierFlags::Control));
     add_menu_item(mtm, &view_menu, "Split View", sel!(onSplitToggle:), "s", Some(target_obj), Some(cmd_opt));
     view_menu.addItem(&NSMenuItem::separatorItem(mtm));
     add_menu_item(mtm, &view_menu, "Inspector", sel!(onInspector:), "", Some(target_obj), None);
     add_menu_item(mtm, &view_menu, "Review preview", sel!(onReviewPreview:), "", Some(target_obj), None);
     add_menu_item(mtm, &view_menu, "History", sel!(onShowHistory:), "y", Some(target_obj), Some(cmd));
-    add_menu_item(mtm, &view_menu, "Read Later", sel!(onReadLater:), "d", Some(target_obj), Some(cmd));
-    add_menu_item(mtm, &view_menu, "Read Later List", sel!(onReadLaterList:), "d", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &view_menu, "Save Page…", sel!(onReadLater:), "d", Some(target_obj), Some(cmd));
+    add_menu_item(mtm, &view_menu, "Library", sel!(onReadLaterList:), "d", Some(target_obj), Some(cmd_shift));
     add_menu_item(mtm, &view_menu, "Add to Favorites", sel!(onToggleFavorite:), "d", Some(target_obj), Some(cmd_opt));
-    add_menu_item(mtm, &view_menu, "Morning Brief", sel!(onMorningBrief:), "b", Some(target_obj), Some(cmd_shift));
+    add_menu_item(mtm, &view_menu, "Find T3 Chats…", sel!(onFindT3Chat:), "k", Some(target_obj), Some(cmd_opt));
+    add_menu_item(mtm, &view_menu, "Back to T3 Chat", sel!(onReturnChat:), "j", Some(target_obj), Some(cmd_opt));
+    add_menu_item(mtm, &view_menu, "Start Page", sel!(onMorningBrief:), "b", Some(target_obj), Some(cmd_shift));
     view_item.setSubmenu(Some(&view_menu));
     main_menu.addItem(&view_item);
 
@@ -4665,20 +5335,26 @@ fn setup_main_menu(mtm: MainThreadMarker, app: &NSApplication, target: &VeloxAct
     add_menu_item(mtm, &tabs_menu, "Pin Tab", sel!(onTogglePinActive:), "", Some(target_obj), None);
     add_menu_item(mtm, &tabs_menu, "Mute Tab", sel!(onMuteActive:), "m", Some(target_obj), Some(NSEventModifierFlags::Control));
     tabs_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    for n in 1..=9 {
-        let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mtm),
-                &NSString::from_str(&title),
-                Some(sel!(onSelectTabNumber:)),
-                &NSString::from_str(&n.to_string()),
-            )
-        };
-        item.setTag(n as isize);
-        unsafe { item.setTarget(Some(target_obj)) };
-        tabs_menu.addItem(&item);
+    for (title, key, delta) in [("Previous Tab", "\u{f702}", -1), ("Next Tab", "\u{f703}", 1)] {
+        let item = add_menu_item(mtm, &tabs_menu, title, sel!(onStepTab:), key, Some(target_obj), Some(cmd_opt));
+        item.setTag(delta);
     }
+    tabs_menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let workspace_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Workspaces"));
+    for n in 1..=9 {
+        let key = n.to_string();
+        let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
+        add_menu_item(mtm, &tabs_menu, &title, sel!(onSelectTabNumber:), &key, Some(target_obj), Some(cmd))
+            .setTag(n);
+        add_menu_item(
+            mtm, &workspace_menu, &format!("Workspace {n}"), sel!(onWorkspaceNumber:), &key,
+            Some(target_obj), Some(cmd | NSEventModifierFlags::Control),
+        )
+        .setTag(n);
+    }
+    let workspace_item = NSMenuItem::new(mtm);
+    workspace_item.setSubmenu(Some(&workspace_menu));
+    file_menu.addItem(&workspace_item);
     tabs_item.setSubmenu(Some(&tabs_menu));
     main_menu.addItem(&tabs_item);
 
@@ -4719,7 +5395,7 @@ fn add_menu_item(
     key: &str,
     target: Option<&objc2::runtime::AnyObject>,
     mods: Option<NSEventModifierFlags>,
-) {
+) -> Retained<NSMenuItem> {
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -4735,6 +5411,7 @@ fn add_menu_item(
         item.setKeyEquivalentModifierMask(m);
     }
     menu.addItem(&item);
+    item
 }
 
 fn make_toolbar_icon(
@@ -4754,71 +5431,127 @@ fn make_toolbar_icon(
         btn.setTarget(Some(target));
         btn.setAction(Some(action));
     }
+    crate::hover::attach(&btn);
     btn
 }
 
-/// Ctrl+Tab / Ctrl+Shift+Tab opens and cycles the switcher; releasing Ctrl switches,
-/// Esc cancels, arrows move, Return commits. Implemented as a local event monitor so it
-/// works no matter which view (web page, address field) has focus.
-fn install_tab_switcher_keys() {
+/// Keep browser chrome shortcuts scoped to the main window and its popovers.
+fn install_browser_event_monitor() {
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
     let handler = block2::RcBlock::new(|ev: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
         let event = unsafe { ev.as_ref() };
         let flags = event.modifierFlags();
-        let ctrl = flags.contains(NSEventModifierFlags::Control);
-        let open = with_controller(|c| c.switcher.is_some()).unwrap_or(false);
-        match event.r#type() {
-            NSEventType::KeyDown => {
-                let code = event.keyCode();
-                if code == 53 && with_controller(|c| c.peek.is_some()).unwrap_or(false) {
-                    with_controller(|c| c.close_peek(false));
-                    return std::ptr::null_mut();
-                }
-                // ⌃⌘M: mini player — caught before the page (players like HBO Max use M for mute)
-                if code == 46 && ctrl && flags.contains(NSEventModifierFlags::Command) {
-                    with_controller(|c| c.toggle_mini_for_best_tab());
-                    return std::ptr::null_mut();
-                }
-                if code == 48 && ctrl {
-                    let delta = if flags.contains(NSEventModifierFlags::Shift) { -1 } else { 1 };
-                    with_controller(|c| c.open_switcher(delta));
-                    return std::ptr::null_mut();
-                }
-                if open {
-                    match code {
-                        53 => {
-                            with_controller(|c| c.close_switcher(false));
-                        }
-                        36 | 76 => {
-                            with_controller(|c| c.close_switcher(true));
-                        }
-                        123 | 126 => {
-                            with_controller(|c| c.open_switcher(-1));
-                        }
-                        124 | 125 => {
-                            with_controller(|c| c.open_switcher(1));
-                        }
-                        _ => {}
-                    }
-                    return std::ptr::null_mut();
-                }
+        if event.r#type() == NSEventType::KeyDown && event.keyCode() == 109
+            && flags.contains(NSEventModifierFlags::Shift)
+            && !flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option)
+        {
+            if let Some((menu, view)) = with_controller(|c| c.focused_context_menu(event)).flatten() {
+                let bounds = view.bounds();
+                let point = CGPoint::new(bounds.origin.x, bounds.origin.y + bounds.size.height / 2.0);
+                let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, point, Some(&view));
+                return std::ptr::null_mut();
             }
-            NSEventType::MouseMoved => {
-                let p = event.locationInWindow();
-                with_controller(|c| c.zen_mouse_moved(p.y));
-            }
-            NSEventType::FlagsChanged => {
-                if open && !ctrl {
-                    with_controller(|c| c.close_switcher(true));
-                }
-            }
-            _ => {}
         }
-        ev.as_ptr()
+        let consumed = with_controller(|c| {
+            let main = event.window(c.mtm).is_some_and(|window| std::ptr::eq(&*window, &*c.window));
+            let ctrl = flags.contains(NSEventModifierFlags::Control);
+            match event.r#type() {
+                NSEventType::MouseMoved if main => {
+                    let p = event.locationInWindow();
+                    c.zen_mouse_moved(p.y);
+                    if c.window.isKeyWindow() {
+                        c.move_tab_preview(p);
+                    }
+                }
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown
+                | NSEventType::LeftMouseDragged | NSEventType::RightMouseDragged | NSEventType::OtherMouseDragged
+                | NSEventType::ScrollWheel => {
+                    c.deferred.last_input = Instant::now();
+                    c.hide_tab_preview();
+                }
+                NSEventType::FlagsChanged if !ctrl && c.switcher.is_some() => {
+                    c.deferred.last_input = Instant::now();
+                    crate::perf::event("key", format_args!("code=control_release"));
+                    c.close_switcher(true);
+                }
+                NSEventType::KeyDown => {
+                    let code = event.keyCode();
+                    let app = NSApplication::sharedApplication(c.mtm);
+                    if let Some(sheet) = c.window.attachedSheet() {
+                        use objc2_app_kit::NSUserInterfaceItemIdentification;
+                        if code == 53 && sheet.identifier().is_some_and(|id| id.to_string() == WEB_ALERT_WINDOW_ID) {
+                            c.window.endSheet_returnCode(&sheet, objc2_app_kit::NSAlertFirstButtonReturn);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if app.modalWindow().is_some() {
+                        return false;
+                    }
+                    if !main {
+                        return c.handle_popup_window_key(event);
+                    }
+                    c.deferred.last_input = Instant::now();
+                    c.hide_tab_preview();
+                    let command = flags.contains(NSEventModifierFlags::Command);
+                    let shift = flags.contains(NSEventModifierFlags::Shift);
+                    let option = flags.contains(NSEventModifierFlags::Option);
+                    if (code == 48 && ctrl)
+                        || (matches!(code, 123 | 124) && command && option)
+                        || (c.switcher.is_some() && matches!(code, 36 | 76))
+                        || (c.workspace_ui.open == Some(crate::workspaces::Mode::Switcher)
+                            && matches!(code, 18..=23 | 25 | 26 | 28 | 36 | 76))
+                    {
+                        crate::perf::event("key", format_args!(""));
+                    }
+                    if code == 53 && !command && !ctrl && !option {
+                        return event.isARepeat() || c.agent_escape() || c.dismiss_with_escape();
+                    }
+                    if code == 48 && ctrl && !command && !option {
+                        c.open_switcher(if shift { -1 } else { 1 });
+                        return true;
+                    }
+                    if c.switcher.is_some() {
+                        match code {
+                            36 | 76 => c.close_switcher(true),
+                            123 | 126 => c.open_switcher(-1),
+                            124 | 125 => c.open_switcher(1),
+                            _ => {}
+                        }
+                        return true;
+                    }
+                    if code == 97 && !ctrl && !command && !option && !shift {
+                        if !event.isARepeat() {
+                            c.cycle_browser_focus();
+                        }
+                        return true;
+                    }
+                    if matches!(code, 123 | 124) && command && option && !ctrl && !shift {
+                        c.step_tab(if code == 123 { -1 } else { 1 });
+                        return true;
+                    }
+                    if matches!(code, 36 | 76) && !event.isARepeat() && !ctrl && !command && !option && !shift
+                        && c.activate_popup_default()
+                    {
+                        return true;
+                    }
+                    if code == 46 && ctrl && command && !option && !shift {
+                        c.toggle_mini_for_best_tab();
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            false
+        }).unwrap_or(false);
+        if consumed { std::ptr::null_mut() } else { ev.as_ptr() }
     });
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::KeyDown | NSEventMask::FlagsChanged | NSEventMask::MouseMoved,
+            NSEventMask::KeyDown | NSEventMask::FlagsChanged | NSEventMask::MouseMoved
+                | NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown
+                | NSEventMask::LeftMouseDragged | NSEventMask::RightMouseDragged | NSEventMask::OtherMouseDragged
+                | NSEventMask::ScrollWheel,
             &handler,
         )
     };
@@ -4886,11 +5619,24 @@ fn short_host_or_title(url: &str) -> String {
 }
 
 
+#[path = "agent_control.rs"]
+pub(crate) mod agent_control;
+
+include!("app_tab_preview.rs");
+include!("app_keyboard.rs");
 include!("app_features.rs");
+include!("app_providers.rs");
+include!("app_split.rs");
 include!("app_t3.rs");
 include!("app_t3_launcher.rs");
 include!("app_review.rs");
 include!("app_projects.rs");
+include!("app_terminal.rs");
+include!("app_dev_preview.rs");
+include!("app_files.rs");
+include!("app_workspaces.rs");
+include!("app_agents.rs");
+include!("app_handoff.rs");
 
 /// Splits "the auth PR from yesterday" into search words + a start time (unix seconds).
 fn content_query(q: &str) -> (String, Option<i64>) {
@@ -4919,3 +5665,5 @@ fn content_query(q: &str) -> (String, Option<i64>) {
     let words = words.split_whitespace().filter(|w| !stop.contains(w)).collect::<Vec<_>>().join(" ");
     (words, since)
 }
+include!("app_continuity.rs");
+include!("app_windows.rs");

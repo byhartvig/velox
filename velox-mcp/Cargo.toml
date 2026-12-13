@@ -2,13 +2,21 @@
 name = "velox-mcp"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 default-run = "velox-mcp"
 
 [[bin]]
 name = "VeloxReviewMCP"
 path = "src/review_main.rs"
 
+[[bin]]
+name = "VeloxBrowserMCP"
+path = "src/browser_main.rs"
+
 [dependencies]
 velox-core = { path = "../velox-core" }
 serde.workspace = true
+uuid.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

@@ -43,6 +43,7 @@ const MAX_HINT_ELEMENTS: u16 = 2000;
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Message {
     Ready,
+    Compare,
     Start {
         viewport: Option<ReviewViewport>,
     },
@@ -905,7 +906,6 @@ pub fn snapshot(
 }
 
 pub fn encode_snapshot(image: &NSImage, viewport: ReviewViewport) -> Option<String> {
-    const MAX_TIFF_BYTES: usize = 24 * 1024 * 1024;
     let size = image.size();
     let viewport = viewport_size(viewport);
     let expected_width = viewport.width.min(960.0);
@@ -913,6 +913,11 @@ pub fn encode_snapshot(image: &NSImage, viewport: ReviewViewport) -> Option<Stri
     if (size.width - expected_width).abs() > 1.0 || (size.height - expected_height).abs() > 1.0 {
         return None;
     }
+    encode_crop(image)
+}
+
+pub fn encode_crop(image: &NSImage) -> Option<String> {
+    const MAX_TIFF_BYTES: usize = 24 * 1024 * 1024;
     let tiff = image
         .TIFFRepresentation()
         .filter(|data| data.len() <= MAX_TIFF_BYTES)?;

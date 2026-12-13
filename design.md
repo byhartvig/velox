@@ -1,5 +1,15 @@
 # Velox Browser — Design System (`design.md`)
 
+## Workspace and review behavior
+
+- Keep ⌘K for workspaces, ⌘L for addresses and commands, and ⌥⌘J for returning to T3. Search remains the primary result for plain text. The command panel uses a 78% window-color layer over glass to keep text readable on bright pages.
+- A focused tab has a muted surface with an 8 pt radius. A split uses two halves with a lifted active half, including in the side strip. Remember one pair per workspace.
+- The T3 header includes the browser picker. With T3 visible and at least 460 pt of page width, Terminal opens below the page, capped at 320 pt. Smaller windows use the side drawer.
+- Default to a thin agent glow with a visible stop control and named pointer. The tab menu owns per-origin access.
+- Library groups Read later, Favorites and History. The start page shows recent tabs above optional widgets. Keep controls keyboard accessible and avoid presenting missing counts as zero.
+- Review preview compares captures within the same session and viewport. A combined check captures desktop followed by phone. Offer image comparison only for available verified captures. Keep PR checks, preview errors and agent assessments distinct.
+
+
 Aligned with Linear, Vercel, OpenAI, and Notion aesthetics on native macOS AppKit with Liquid Glass (`NSGlassEffectView` on macOS 26+/27+, falling back to `NSVisualEffectView`).
 
 ## Color Tokens
@@ -65,7 +75,7 @@ Aligned with Linear, Vercel, OpenAI, and Notion aesthetics on native macOS AppKi
 - **Peek (⇧-click a link)**: the link opens in a glass card over the dimmed page, with "Open as tab" and ×. **⌘-click** opens a background tab.
 - **Pinned tabs**: favicon only, always first, never put to sleep. A speaker icon appears on tabs playing sound (accent); click to mute (grey crossed speaker).
 - **Split view**: two rounded page cards with a 6px gap. **Zen mode (⇧⌘\\)**: no bar and no margins, the page fills the window. **Reader (⇧⌘R)**: an overlay with app typography, 680px column, 19px/1.75 text.
-- **Spaces**: separate cookies and logins per space. The space icon (in its color) appears before the tabs only when there is more than one space. Create one with "> space Work" in the search bar or ⇧⌘N.
+- **Spaces**: separate cookies and logins per space. The space icon (in its color) appears before the tabs only when there is more than one space. Create one with "> space Work" in the search bar or ⇧⌘K.
 - **Search bar commands**: type ">" for reader, PiP, zen, find, split, pin, reopen, print, downloads, settings, AI, group, space.
 - **Passwords**: stored in the macOS Keychain ("Velox · host"). A glass prompt offers "Save password for user?" after you sign in, and "Sign in as user?" with **Fill** on the next visit. Velox never fills silently, which guards against hidden-form harvesting. HTTPS pages only.
 - **Media keys & Now Playing**: play/pause, next and previous control the tab that is playing (or last played). Control Center shows the tab's title and site.
@@ -135,6 +145,10 @@ Aligned with Linear, Vercel, OpenAI, and Notion aesthetics on native macOS AppKi
 - **Projects = spaces with a repo**: `SpaceConfig.repo { github: "owner/name", path }`. Link one in Settings → Spaces (clones to `~/Documents/Dev/<name>` via `gh` or https when the folder is missing) or type `> project owner/repo` in the command bar (creates the space, clones, opens Changes). Git runs through `velox_core::git` (fixed argument lists, validated branch names, diff paths kept inside the repo).
 - **T3 chat**: the T3 panel header is native: a branch pill (current branch · number of changed files) that opens a branch menu (switch, New branch…, Show changes), the thread title, Changes and Close. The T3 web view is transparent and its document gets `data-velox-embed`; the published T3 theme **Velox Glass** (`velox-glass`) uses that attribute to hide T3's sidebar, sidebar trigger and chat header, drop its backgrounds and frost the composer. The same theme draws the effort control as a stepped slider (blue fill up to the chosen level, white grip thumb, step marks, label above, value under the thumb) everywhere T3 runs.
 - **Changes panel** (`assets/changes.html`, 460pt): laid out like a task detail card. Title = branch, subtitle = repo; up/down + “N of M” step through files; property grid (Status, Updated, Author, Branch pill with searchable switch/create picker, Diff +/−, Remote ahead/behind, More properties); Last commit as the description; Changes as sub-items with status glyphs (✓ staged, ◐ modified, ○ new, ⊖ deleted) and inline diffs; commits to push as a checklist; footer sends a review request to a pinned T3 thread.
+- **Workspaces**: the top-bar pill (workspace icon in its color + name + chevron) opens the switcher dropdown: search, rows with a color monogram tile, repo and branch (or tab count), ✓ for the current one, 1–9 to jump, hover trash with inline confirm, then New workspace (⌘N) and Workspace settings. ⌘K opens the same switcher centred as a command menu; ⇧⌘K opens **New workspace**: a centred frosted modal (Start from GitHub repo / Local folder / Empty; your repos from `gh api user/repos` with search, "On this Mac" and "already linked" chips, clone path preview; name auto-filled from the repo; 9 colors; ⌘↩). Both live in one transparent overlay web view (`assets/workspaces.html`).
+- **Agents** (⇧⌘A) opens the inbox from the top-right robot button. Needs you, Running and Ready for review appear first, with unread dots and keyboard navigation by arrow keys and Return. Workspace rows show their highest-priority thread status. Canonical checkouts and explicit workspace bindings determine where a thread opens. The T3 header shows the thread’s branch and checkout. macOS can notify for questions, approvals and completed runs.
+- **Send to agent** (⇧⌘J) opens the same frosted workspace overlay from a normal page, the page context menu, Inspector or Changes. The user picks a T3 thread and checks the sections to include. The preview displays the exact sections that will be staged as a draft. Use Copy and open for a pinned hosted chat or when local staging is unavailable. T3 handles sending.
+- **Pinned chats in the dock**: the pin button in the T3 panel header pins the open chat to the current workspace's dock (stored with its title); dock click toggles it, right-click → Unpin chat.
 - **App icon**: `assets/app_icon.svg` (generated by `scripts/app_icon.py`, built into `AppIcon.icns` by `scripts/build_icon.sh`): a flat light globe tilted 23.5° with three thin lines cut out in negative space (equator, one latitude, one meridian) on a dark squircle. `python3 scripts/app_icon.py trail` adds tapered equator trails.
 
 ## Review preview drawer (2026-12-06)
@@ -146,3 +160,65 @@ Aligned with Linear, Vercel, OpenAI, and Notion aesthetics on native macOS AppKi
 - The template at `velox-browser/assets/review_preview_ui.html` uses the Inspector’s tokens, controls, header, footer card, and approximately 420pt right-hand drawer width. The template loads no external resources. The frontend script goes at the marker before `</body>`.
 - `#review[data-state]` is idle|loading|ready|error|revoked. Elements with `[data-show="…"]` are visible only in the listed states. Ready shows the viewport selector, baseline and latest table, and **Check again**. `#review[data-shared="true"]` replaces **Add to T3 draft** with **Revoke** and shows the destination. Error offers **Try again**. Revoked offers **New review**. `#share[data-state]` is loading|empty|ready|error. `#status[data-tone]` is idle|busy|ok|changed|error|revoked with a text label. `#viewport[data-preset]` mirrors the native `name=viewport` radios with `data-preset`, `data-width`, and `data-height`.
 - Clone rows from `#tpl-check` into `#result-rows`. Each `tr[data-level]` uses same|changed|issue|unknown and the cells `.lab .det .baseline .latest .delta`. Empty cells render “—”. Risk colour is reserved for `issue`. Esc and `#review-close` close the drawer. `prefers-reduced-motion` disables motion. Populate text with `textContent`.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| ⌘T / ⌘W / ⇧⌘T | Open the new-tab search, close the current tab, reopen the last closed tab |
+| ⌘1–⌘8 / ⌘9 | Select a numbered tab in the current workspace, or the last tab |
+| ⌃Tab / ⌃⇧Tab | Cycle the tab switcher. Arrows also move, release Control or press Return to select, and Escape cancels. |
+| ⌘⌥← / ⌘⌥→ | Previous or next tab in workspace order, wrapping at either end |
+| ⌘K / ⇧⌘K | Open the workspace switcher or New workspace |
+| ⌘⌃1–⌘⌃9 | Switch to a numbered workspace in switcher order, skipping private browsing |
+| F6 / ⌘L | Cycle from the page to the address/command bar, then to the open side panel, then back to the page. With the panel closed, alternate between page and command bar. |
+| Escape | Close the current overlay, then a popover, then the side panel on successive presses. Local popups and editors inside a panel can handle Escape first. |
+| Return / Escape | Activate the default action or cancel in native dialogs. Menu arrows move, Return selects and Escape dismisses. |
+| ⇧F10 | Open the native context menu attached to the focused control |
+| ⌘[ / ⌘] / ⌘R | Back, forward, reload |
+| ⌘F / ⌘G / ⇧⌘G | Find in page, next match, previous match |
+| ⌘, / ⌘J / ⌘Y | Settings, AI drawer, history |
+| ⇧⌘N / ⇧⌘G / ⇧⌘H | Private browsing, new tab group, hibernate inactive tabs |
+| ⌘+ / ⌘− / ⌘0 | Zoom in, zoom out, reset zoom |
+| ⇧⌘R / ⇧⌘\\ / ⌥⌘S | Reader, Zen mode, split view |
+| ⌥⇧⌘P / ⌃⌘M / ⌃M | Picture in Picture, mini player, mute the active tab |
+| ⌘D / ⇧⌘D / ⌥⌘D / ⇧⌘B | Save to Read later, open Read later, toggle favorite, open Morning brief |
+| ⇧⌘F / ⇧⌘S / ⌥⌘P | Toggle Focus mods, copy a page screenshot, print |
+| ⌘P / Return / ⌘Return | Quick Open, open the selected file in Velox, open it in the external editor |
+| ⌘F / ⌘G in the Code drawer | Find in the file, go to a line |
+| ⌘A / ⌘X / ⌘C / ⌘V / ⌘Q | Select all, cut, copy, paste, quit |
+
+Moving the pointer onto a horizontal or vertical tab for 350 ms opens a
+tab preview. The card shares thumbnails with the tab switcher and refreshes the
+active page's snapshot. A sleeping tab keeps its cached preview and shows
+“Sleeping”. When a thumbnail is unavailable, the card shows the site's icon.
+
+## Workspace files and Changes
+
+- **Files** is a drawer with 34px rows, a 12px frosted frame, and actions for Finder, copying the absolute path and opening an editor. The settings icon accepts an executable name or absolute path. Velox also reads `VELOX_EDITOR` and discovers `code` or `cursor` before using macOS `open -a`.
+- **Quick Open** uses a centered 14px card. A worker refreshes the Git index when the surface opens and reuses search entries for paths still in the checkout. The lazy tree can show ignored files. Quick Open searches tracked and non-ignored untracked files.
+- **Code** displays virtualized read-only rows in a drawer. The local bridge posts `send-selection-to-agent` with `document`, `first`, `last` and `text`. Rust resolves the path from the current document before routing the selection to the T3 handoff. The current handoff copies the selection and opens the thread for pasting.
+- **Changes** groups index and worktree changes. File and hunk actions use literal paths and freshly checked snapshots. Discard requires inline confirmation. Remote controls expose Fetch, fast-forward Pull, Push and Draft pull request. The status view shows review decisions and checks for the GitHub PR head.
+
+## Terminal and local preview
+
+- **Terminal** opens in the right drawer with Ctrl+backtick. Each checkout gets its own shell tabs and a separate PTY for its dev task. Closing the drawer or switching workspaces keeps those PTYs running. The shell opens in the checkout, or in the home directory for a workspace without a project. Stop sends a hangup and Kill terminates the session. The bundled xterm renderer supports colors, selection, scrollback, paste, resize, OSC 7 and direct loopback links.
+- **Local preview** is configured under Terminal → Local preview. Save a label, a shell command, a checkout-relative working directory, a port and the names of environment variables to inherit. The dev task uses a non-interactive POSIX shell and receives the configured `PORT`. A blank command registers a server you run yourself. ⇧⌘O checks the registered HTTP loopback port and opens or focuses the checkout’s preview. Changes and ⌘K show its label, port and status. Registrations on the same port surface a conflict. For a Velox-started server, the listener must belong to that PTY session.
+- **Preview errors** are collected from document start on registered preview tabs when Capture preview errors is enabled. These tabs use a separate ephemeral WebKit data store per checkout. A native pill opens the existing Send to agent flow. `preview_errors_for_handoff` returns the active, origin- and document-scoped ring of up to 40 redacted events. `on_preview_errors_send` formats the newest subset into the handoff’s Console errors section. Request metadata includes method, status and same-origin or cross-origin classification. Frames include checked repo-relative source paths and line/column numbers when available. Diagnostics and preview tabs are in-memory.
+
+## Command center, dialogs and Settings (2026-12-07)
+- **One language for floating surfaces**: frosted glass + a soft fill (elevated colour at 78% dark / 84% light), a 0.5px hairline edge, one large soft shadow (28–36pt blur), radius 14 for cards and 12 for bars. Neutral selection (`text_primary` at 8% dark / 5.5% light) — the accent is for focus rings and switches only.
+- **Command center** (`command_bar.rs`): 680pt wide, sits 14% down the page so the field never moves. 56pt borderless 18pt input; glyph/icons on the 20pt column, text on the 49pt column. Results are grouped (top hit without header, then Tabs, History, Found in pages, Commands, Workspaces, Agent threads, Search a site, Ask AI) under 28pt sentence-case headers (11.5pt medium, tertiary). 36pt rows; only the selected row shows its action and ↩ on the right. 36pt footer: context left, key hints right. Pop-in 0.985→1 in 180ms; fade out 120ms.
+- **⌘K switcher / New workspace** (`workspaces.html`): the same numbers in CSS (`--cc-*` tokens), so web and native read as one component.
+- **Dialogs** (`dialog.rs`): one component for every prompt — 400pt card in a borderless child panel over a light dim, title 15pt semibold, body 13pt secondary, optional 32pt input with an accent focus edge, ghost Cancel + white primary (near-black in light, red when destructive), optional secondary on the left. Return confirms, Escape / click outside cancels, async callback on the next run-loop turn.
+- **Buttons**: `overlays::primary_button` / `ghost_button` — 28pt high, radius 7, width from the title. Toasts: bottom-centre, 36pt, radius 10. Permission prompt: icon · message · ghost · primary, sized to the message.
+- **Menus and popovers** follow Velox's theme (`NSApp.appearance` is set with the window's).
+- **Settings** (`velox://settings`): sidebar (search with `/` or ⌘F, General · Appearance · Workspaces · Agents & AI · Privacy · Developer · Memory & performance, then Shortcuts · About). Flat rows separated by hairlines — label + one-line description left, control right — under 13.5pt semibold section headers; no cards. Workspaces expand in place (name, colour, repository, notes for agents, delete with inline confirm). Search shows live rows with "Section ›" crumbs; Return jumps to the first match and flashes it. A row is one line in `SECTIONS`.
+
+## Distribution and account setup
+
+New profiles open in light mode. Welcome and AI Providers use the native Settings sidebar, 13.5 pt labels, 12.5 pt supporting copy, 9 pt monochrome provider marks and 12 pt inset forms. Use the existing accent for selection and focus. Keep help for endpoint, billing and page sharing next to the relevant action. A saved model and a verified response are separate states. The download site uses the same system type and near-black buttons, with a real clean-profile window capture.
+
+## T3 chat switcher
+
+Keep the search launcher above the workspace’s pins, including when the dock already has chats. The 384 × 482 pt popover opens with search focused. Pinned chats come first. Use a checkmark and subtle accent for the current conversation, a neutral background for keyboard selection, and a separate pin button so organizing chats never opens one. Show the project and branch below the title when available.

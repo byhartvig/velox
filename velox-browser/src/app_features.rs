@@ -119,12 +119,6 @@ pub fn pop_downloads_menu() {
     }
 }
 
-pub fn pop_space_menu() {
-    if let Some((m, b)) = with_controller(|c| (c.build_space_menu(), c.btn_space.clone())) {
-        pop_menu_under(&m, &b);
-    }
-}
-
 // ---- Entry points called from WebKit / download delegates ----------------------------------
 
 pub fn on_downloads_changed() {
@@ -133,8 +127,7 @@ pub fn on_downloads_changed() {
 
 pub fn open_background_tab(source_tab_id: &str, url: &str) {
     with_controller(|c| {
-        let gid = c.tabs.iter().find(|t| t.id == source_tab_id).and_then(|t| t.group_id.clone());
-        c.open_tab(Some(url.to_string()), gid, false);
+        c.open_related_tab(source_tab_id,url,false);
     });
 }
 
@@ -182,6 +175,15 @@ pub fn run_open_panel(multiple: bool, dirs: bool, handler: block2::RcBlock<dyn F
         handler.call((std::ptr::null_mut(),));
         return;
     };
+    begin_open_panel(&window, multiple, dirs, handler);
+}
+
+fn begin_open_panel(
+    window: &NSWindow,
+    multiple: bool,
+    dirs: bool,
+    handler: block2::RcBlock<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
+) {
     let mtm = MainThreadMarker::new().expect("main");
     let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
     panel.setAllowsMultipleSelection(multiple);
@@ -196,41 +198,33 @@ pub fn run_open_panel(multiple: bool, dirs: bool, handler: block2::RcBlock<dyn F
             handler.call((std::ptr::null_mut(),));
         }
     });
-    panel.beginSheetModalForWindow_completionHandler(&window, &done);
+    panel.beginSheetModalForWindow_completionHandler(window, &done);
 }
 
 pub fn js_dialog(host: String, message: String, default_text: Option<String>, reply: JsDialogReply) {
-    let Some(window) = with_controller(|c| c.window.clone()) else { return };
-    let mtm = MainThreadMarker::new().expect("main");
-    let alert = objc2_app_kit::NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(if host.is_empty() { "This page says" } else { &host }));
-    alert.setInformativeText(&NSString::from_str(&message));
-    alert.addButtonWithTitle(&NSString::from_str("OK"));
-    if !matches!(reply, JsDialogReply::Alert(_)) {
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let Some((window, palette)) = with_controller(|c| (c.window.clone(), ThemePalette::from_config(&c.config.appearance))) else { return };
+    let mut dialog = crate::dialog::Dialog::new(if host.is_empty() { "This page says" } else { &host }).body(&message).primary("OK");
+    if matches!(reply, JsDialogReply::Alert(_)) {
+        dialog = dialog.cancel(None);
     }
-    let input = default_text.map(|d| {
-        let tf = NSTextField::initWithFrame(NSTextField::alloc(mtm), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(260.0, 24.0)));
-        tf.setStringValue(&NSString::from_str(&d));
-        alert.setAccessoryView(Some(&tf));
-        tf
-    });
-    let done = block2::RcBlock::new(move |resp: objc2_app_kit::NSModalResponse| {
-        let ok = resp == objc2_app_kit::NSAlertFirstButtonReturn;
+    if let Some(d) = default_text.as_deref() {
+        dialog = dialog.input(d, "");
+    }
+    // WebKit needs exactly one answer; the dialog guarantees one callback.
+    dialog.show(&window, &palette, move |response| {
+        let ok = matches!(response, crate::dialog::Response::Primary(_));
         match &reply {
             JsDialogReply::Alert(h) => h.call(()),
             JsDialogReply::Confirm(h) => h.call((objc2::runtime::Bool::new(ok),)),
-            JsDialogReply::Prompt(h) => {
-                if ok {
-                    let v = input.as_ref().map(|t| t.stringValue()).unwrap_or_else(|| NSString::from_str(""));
+            JsDialogReply::Prompt(h) => match response {
+                crate::dialog::Response::Primary(text) => {
+                    let v = NSString::from_str(&text);
                     h.call((Retained::as_ptr(&v) as *mut NSString,));
-                } else {
-                    h.call((std::ptr::null_mut(),));
                 }
-            }
+                _ => h.call((std::ptr::null_mut(),)),
+            },
         }
     });
-    alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
 }
 
 impl BrowserController {
@@ -260,7 +254,7 @@ impl BrowserController {
         let menu = NSMenu::new(mtm);
         for (i, name, finished, failed) in crate::downloads::list() {
             let label = if failed {
-                format!("{name} — failed")
+                if crate::downloads::retry(i).is_some() {format!("Retry {name}")} else {format!("{name} — failed")}
             } else if !finished {
                 format!("{name} — downloading")
             } else {
@@ -287,6 +281,17 @@ impl BrowserController {
                 let _ = objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
             }
             i => {
+                if let Some(source) = crate::downloads::retry(i as usize) {
+                    if let (Some(view),Some(url)) = (self.active_webview(),NSURL::URLWithString(&NSString::from_str(&source))) {
+                        let req = NSURLRequest::requestWithURL(&url);
+                        let persistent = unsafe {view.configuration().websiteDataStore().isPersistent()};
+                        let block = block2::RcBlock::new(move |d: std::ptr::NonNull<objc2_web_kit::WKDownload>| {
+                            crate::downloads::track(MainThreadMarker::new().expect("main"),unsafe {d.as_ref()},persistent);
+                        });
+                        unsafe {view.startDownloadUsingRequest_completionHandler(&req,&block)};
+                    }
+                    return;
+                }
                 if let Some(path) = crate::downloads::path_of(i as usize).filter(|p| p.exists()) {
                     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                     let arr = objc2_foundation::NSArray::from_retained_slice(&[url]);
@@ -370,11 +375,27 @@ impl BrowserController {
         let msg = format!("{} wants to use your {}", host.trim_start_matches("www."), what);
         let target: Retained<VeloxActionTarget> = self.action_target.clone();
         let prompt = crate::overlays::PermissionPrompt::open(self.mtm, &root, self.web_viewport.frame(), &msg, icon, &self.palette, &target);
+        if self.workspace_ui.open.is_none() && self.command_bar.is_none() && self.switcher.is_none() && self.peek.is_none() {
+            let _ = self.window.makeFirstResponder(Some(&prompt.cancel));
+        }
         self.permission = Some((prompt, key, handler));
+    }
+
+    fn cancel_permission(&mut self) {
+        if let Some((prompt, _, handler)) = self.permission.take() {
+            if self.focus_is_in(&prompt.panel) {
+                self.focus_page();
+            }
+            prompt.dismiss();
+            handler.call((objc2_web_kit::WKPermissionDecision::Deny,));
+        }
     }
 
     fn answer_permission(&mut self, allow: bool) {
         if let Some((prompt, key, handler)) = self.permission.take() {
+            if self.focus_is_in(&prompt.panel) {
+                self.focus_page();
+            }
             prompt.dismiss();
             self.config.privacy.site_permissions.insert(key, allow);
             let _ = self.config.save(&velox_core::config_path());
@@ -389,6 +410,7 @@ impl BrowserController {
     // ---- Peek -----------------------------------------------------------------------------------
 
     fn show_peek(&mut self, url: &str) {
+        self.hide_tab_preview();
         self.close_peek(false);
         let Some(root) = self.window.contentView() else { return };
         let delegate = VeloxWebDelegate::new(self.mtm, "peek".into(), true);
@@ -405,7 +427,9 @@ impl BrowserController {
             let _ = unsafe { wv.loadRequest(&NSURLRequest::requestWithURL(&ns_url)) };
         }
         let target: Retained<VeloxActionTarget> = self.action_target.clone();
-        self.peek = Some((crate::overlays::Peek::open(self.mtm, &root, self.web_viewport.frame(), wv, url, &self.palette, &target), delegate));
+        let peek = crate::overlays::Peek::open(self.mtm, &root, self.web_viewport.frame(), wv, url, &self.palette, &target);
+        let _ = self.window.makeFirstResponder(Some(&peek.default_button));
+        self.peek = Some((peek, delegate));
     }
 
     fn close_peek(&mut self, promote: bool) {
@@ -414,6 +438,9 @@ impl BrowserController {
                 .and_then(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| peek.url.clone());
+            if self.focus_is_in(&peek.panel) {
+                self.focus_page();
+            }
             let wv = peek.dismiss();
             unsafe { wv.stopLoading() };
             if promote {
@@ -425,7 +452,8 @@ impl BrowserController {
     // ---- Reopen / print / tab index / zoom ----------------------------------------------------
 
     fn reopen_closed_tab(&mut self) {
-        let Some(ct) = self.closed_tabs.pop() else { return };
+        let Some(index) = self.closed_tabs.iter().rposition(|t| t.space_id == self.config.current_space) else { return };
+        let ct = self.closed_tabs.remove(index);
         self.switch_space(&ct.space_id.clone());
         let id = format!("tab_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let idx = ct.index.min(self.tabs.len());
@@ -441,6 +469,8 @@ impl BrowserController {
                 web_view: None,
                 delegate: None,
                 thumb: None,
+                indexed_generation: None,
+                indexed_at: Instant::now(),
                 space_id: ct.space_id,
                 muted: false,
                 audible: false,
@@ -452,7 +482,7 @@ impl BrowserController {
     }
 
     fn print_page(&self) {
-        let Some(wv) = self.active_webview() else { return };
+        let Some(wv) = self.navigation_view() else { return };
         unsafe {
             let info = objc2_app_kit::NSPrintInfo::sharedPrintInfo();
             let op = wv.printOperationWithPrintInfo(&info);
@@ -467,17 +497,28 @@ impl BrowserController {
 
     /// ⌘1–8 jump to that tab, ⌘9 to the last one (tab-bar order, current space).
     fn select_tab_number(&mut self, n: usize) {
+        if let Some(id) = self.focused_page_window() {
+            if let Some(group) = self.continuity.windows[&id].window.tabbedWindows() {
+                let windows = group.to_vec();
+                if let Some(window) = if n >= 9 { windows.last() } else { windows.get(n.saturating_sub(1)) } {
+                    window.makeKeyAndOrderFront(None);
+                }
+            }
+            return;
+        }
         let order = self.tab_display_order();
         if order.is_empty() {
             return;
         }
         let pos = if n >= 9 { order.len() - 1 } else { (n - 1).min(order.len() - 1) };
         let id = self.tabs[order[pos]].id.clone();
+        self.close_workspaces();
+        self.close_command_bar();
         self.activate_tab(&id);
     }
 
     fn zoom(&mut self, delta: f64) {
-        let Some(wv) = self.active_webview() else { return };
+        let Some(wv) = self.navigation_view() else { return };
         let current = unsafe { wv.pageZoom() };
         let next = if delta == 0.0 {
             self.config.appearance.default_zoom
@@ -509,6 +550,9 @@ impl BrowserController {
 
     /// Polls which live tabs are playing media (cheap, WebKit-native) for the speaker icon.
     fn media_tick(&mut self) {
+        let closed:Vec<_>=self.continuity.windows.iter().filter(|(_,p)|!p.window.isVisible() && !p.window.isMiniaturized() && p.window.tabbedWindows().is_none_or(|tabs| tabs.len() < 2) && !NSApplication::sharedApplication(self.mtm).isHidden()).map(|(id,_)|id.clone()).collect();
+        for id in closed {self.close_tab(&id);}
+        self.sample_scroll();
         let (active, _) = crate::downloads::progress();
         if active > 0 {
             self.refresh_downloads_button();
@@ -574,38 +618,6 @@ impl BrowserController {
         self.layout_all();
     }
 
-    // ---- Split view ---------------------------------------------------------------------------
-
-    fn open_split(&mut self, tab_id: &str) {
-        if self.active_tab_id.as_deref() == Some(tab_id) {
-            return;
-        }
-        self.close_split();
-        self.split_tab_id = Some(tab_id.to_string());
-        if let Some(wv) = self.ensure_tab_awake(tab_id) {
-            wv.removeFromSuperview();
-            wv.setFrame(self.split_viewport.bounds());
-            wv.setAutoresizingMask(
-                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            self.split_viewport.addSubview(&wv);
-        }
-        self.split_viewport.setHidden(false);
-        anim::crossfade(&self.split_viewport, 0.22);
-        self.layout_all();
-    }
-
-    fn close_split(&mut self) {
-        if let Some(id) = self.split_tab_id.take() {
-            if let Some(wv) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.web_view.clone()) {
-                wv.removeFromSuperview();
-            }
-        }
-        self.split_viewport.setHidden(true);
-        self.layout_all();
-    }
-
     // ---- Pinned tabs ---------------------------------------------------------------------------
 
     fn toggle_pin(&mut self, tab_id: &str) {
@@ -667,6 +679,7 @@ impl BrowserController {
             color,
             icon: icon.into(),
             ai_context: String::new(),
+            icon_custom: false,
             repo: Default::default(),
         });
         let _ = self.config.save(&velox_core::config_path());
@@ -677,14 +690,24 @@ impl BrowserController {
         if !self.config.spaces.iter().any(|s| s.id == space_id) || self.config.current_space == space_id {
             return;
         }
-        self.close_split();
+        let _span = crate::perf::Span::new("switch_workspace");
+        let strips = crate::perf::strip_updates();
+        self.strip_batch = true;
+        self.close_command_bar();
+        self.remember_layout();
+        self.continuity.chat = None;
+        self.t3_launcher.cached.clear();
+        self.detach_split_partner();
+        self.split_pair = None;
         self.close_t3_menu();
         self.review.discard();
         self.review.draft = None;
+        let mut review_was_open = false;
         if let Some(review) = self.review.panel.take() {
             if self.side_kind == SideKind::ReviewPreview {
                 self.drawer_host.setHidden(true);
                 self.side_open = false;
+                review_was_open = true;
             }
             review.panel.root.removeFromSuperview();
             // A crossfade can still contain the outgoing Review view after it was unmounted.
@@ -697,29 +720,36 @@ impl BrowserController {
         }
         self.review.selected_t3 = None;
         self.inspector.active_t3 = None;
-        // Leaving the current space: its tabs sleep, keeping RAM flat
-        let leaving: Vec<String> = self.tabs.iter().filter(|t| t.space_id == self.config.current_space).map(|t| t.id.clone()).collect();
-        if let Some(id) = self.active_tab_id.clone() {
-            self.snapshot_tab(&id);
+        if space_id == "private" {
+            self.on_agent_private_workspace();
+        }
+        if self.terminal_is_open() && space_id == "private" {
+            self.toggle_terminal();
         }
         self.config.current_space = space_id.to_string();
-        let _ = self.config.save(&velox_core::config_path());
-        self.refresh_project();
-        self.active_tab_id = None;
-        for id in leaving {
-            self.hibernate_tab(&id);
+        self.ai_drawer.new_chat();
+        self.sync_workspace_assistant();
+        self.refresh_agent_badge();
+        if self.terminal_is_open() {
+            self.render_terminal();
+            self.schedule_preview_probe();
         }
-        anim::crossfade(&self.web_viewport, 0.22);
-        let target = self.tabs.iter().filter(|t| t.space_id == space_id).max_by_key(|t| t.last_active_unix).map(|t| t.id.clone());
+        self.show_preview_badges();
+        let _span = crate::perf::Span::new("workspace_config");
+        let _ = self.config.save(&velox_core::config_path());
+        drop(_span);
+        self.refresh_project();
+        let target = self.restore_layout().or_else(|| self.tabs.iter().filter(|t| t.space_id == space_id).max_by_key(|t| (t.last_active_unix, t.last_active)).map(|t| t.id.clone()));
         match target {
             Some(id) => {
                 self.activate_tab(&id);
             }
             None => {
-                let home = self.config.privacy.homepage_url.clone();
+                let home = if space_id == "private" { "about:blank".into() } else { self.config.privacy.homepage_url.clone() };
                 self.open_tab(Some(home), None, true);
             }
         }
+        self.push_page_states();
         self.refresh_space_button();
         // A web app panel from another space shouldn't stay open
         if let (true, SideKind::App(i)) = (self.side_open, self.side_kind) {
@@ -727,31 +757,66 @@ impl BrowserController {
                 self.set_side_panel(None);
             }
         }
-        self.layout_dock();
-        self.layout_all();
+        self.layout_right_buttons();
+        if review_was_open {
+            self.layout_content();
+        } else {
+            self.layout_dock();
+        }
+        self.strip_batch = false;
+        if std::mem::take(&mut self.strip_dirty) {
+            self.rebuild_tab_strip();
+        }
+        crate::perf::event("workspace_strips", format_args!("count={}", crate::perf::strip_updates() - strips));
     }
 
-    /// Stores the readable text of a tab for content search (never for private tabs).
-    fn index_tab_text(&self, tab_id: &str) {
-        let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
-        if t.space_id == "private" || !(t.url.starts_with("https://") || t.url.starts_with("http://")) {
+    /// Queue the current document for content search, excluding private workspaces.
+    fn queue_tab_index(&mut self, tab_id: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        let Some(generation) = tab.document_generation() else { return };
+        if self.agent.isolated(tab_id) || tab.recently_indexed(generation) || tab.space_id == "private"
+            || !(tab.url.starts_with("https://") || tab.url.starts_with("http://"))
+        {
             return;
         }
-        let Some(wv) = t.web_view.clone() else { return };
+        crate::perf::enqueue(&mut self.deferred.index, tab_id, generation);
+        self.schedule_idle_work();
+    }
+
+    fn index_tab_text(&self, tab_id: &str, generation: u64) {
+        if self.dev_preview.tabs.contains_key(tab_id) {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
+        if tab.document_generation() != Some(generation) || tab.recently_indexed(generation) {
+            return;
+        }
+        let Some(wv) = &tab.web_view else { return };
+        if unsafe { wv.isLoading() } {
+            return;
+        }
+        let id = tab_id.to_string();
         let js = r#"(() => { const m = document.querySelector('article, main, [role=main]') || document.body; return JSON.stringify({ u: location.href, t: document.title || '', x: (m ? m.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 20000) }); })()"#;
-        webview::eval_js_string(&wv, js, move |res| {
-            let Ok(raw) = res else { return };
-            let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
-            if let Some(inner) = v.as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
-                v = inner;
+        webview::eval_js_string(wv, js, move |result| {
+            let Ok(raw) = result else { return };
+            let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&raw) else { return };
+            if let Some(inner) = value.as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
+                value = inner;
             }
-            let (u, t, x) = (v["u"].as_str().unwrap_or(""), v["t"].as_str().unwrap_or(""), v["x"].as_str().unwrap_or(""));
-            if x.len() < 40 {
+            let url = value["u"].as_str().unwrap_or("");
+            let title = value["t"].as_str().unwrap_or("");
+            let text = value["x"].as_str().unwrap_or("");
+            if text.len() < 40 || !(url.starts_with("https://") || url.starts_with("http://")) {
                 return;
             }
-            let (u, t, x) = (u.to_string(), t.to_string(), x.to_string());
-            with_controller(move |c| {
-                let _ = c.storage.index_page(&u, &t, &x);
+            with_controller(|c| {
+                if c.tabs.iter().any(|tab| tab.id == id && tab.document_generation() == Some(generation)
+                    && !tab.recently_indexed(generation))
+                {
+                    c.deferred.writes.retain(|(queued_id, ..)| queued_id != &id);
+                    c.deferred.writes.push_back((id.clone(), generation, url.into(), title.into(), text.into()));
+                    c.schedule_idle_work();
+                }
             });
         });
     }
@@ -792,7 +857,7 @@ impl BrowserController {
         let prompt = format!(
             "Today is {today}. The user is looking for a page they saw. Their description: \"{q}\"\n\nCandidates:\n{list}\n\nReply with ONLY the numbers of the best matching candidates (at most 5, best first), comma separated, e.g. \"4, 12\". Reply \"none\" if nothing fits."
         );
-        let cli = self.ai_drawer.selected_cli_id();
+        let cli = self.assistant_for("search");
         let mut cfg = self.config.ai.clone();
         cfg.include_page_text = false;
         let query = q.to_string();
@@ -860,32 +925,7 @@ impl BrowserController {
     }
 
     fn refresh_space_button(&self) {
-        let show = self.config.spaces.len() > 1;
-        self.btn_space.setHidden(!show);
-        if let Some(sp) = self.config.spaces.iter().find(|s| s.id == self.config.current_space) {
-            self.btn_space.setImage(icons::icon(&sp.icon, 15.0).as_deref());
-            self.btn_space.setContentTintColor(Some(&group_editor::hex_color(&sp.color, 1.0)));
-            self.btn_space.setToolTip(Some(&NSString::from_str(&format!("Space: {} — click to switch", sp.name))));
-        }
-    }
-
-    fn build_space_menu(&self) -> Retained<NSMenu> {
-        let mtm = self.mtm;
-        let target: &objc2::runtime::AnyObject = &self.action_target;
-        let menu = NSMenu::new(mtm);
-        for (i, sp) in self.config.spaces.iter().enumerate() {
-            let item = context_item(mtm, &sp.name, Some(&sp.icon), sel!(onSpacePick:), i as isize, target);
-            if sp.id == self.config.current_space {
-                item.setState(objc2_app_kit::NSControlStateValueOn);
-            }
-            menu.addItem(&item);
-        }
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&context_item(mtm, "New space…", Some("plus"), sel!(onSpacePick:), -1, target));
-        if self.config.current_space != "default" {
-            menu.addItem(&context_item(mtm, "Delete this space", Some("trash-2"), sel!(onSpacePick:), -2, target));
-        }
-        menu
+        self.style_workspace_pill();
     }
 
     fn delete_current_space(&mut self) {
@@ -899,6 +939,7 @@ impl BrowserController {
             self.close_tab(&t);
         }
         self.config.spaces.retain(|s| s.id != id);
+        self.remove_workspace_dev_state(&id);
         let _ = self.storage.remove_space_t3_pins(&id);
         let _ = self.config.save(&velox_core::config_path());
         // Remove that space's cookies & storage from disk
@@ -912,31 +953,6 @@ impl BrowserController {
         self.layout_all();
     }
 
-    // ---- Memory pressure --------------------------------------------------------------------
-
-    fn check_memory_pressure(&mut self) {
-        if !self.config.memory.sleep_on_memory_pressure {
-            return;
-        }
-        if memory::memory_pressure_level() >= 2 {
-            let victims: Vec<String> = self
-                .tabs
-                .iter()
-                .filter(|t| {
-                    t.web_view.is_some()
-                        && !t.pinned
-                        && !t.audible
-                        && self.active_tab_id.as_deref() != Some(t.id.as_str())
-                        && self.split_tab_id.as_deref() != Some(t.id.as_str())
-                })
-                .map(|t| t.id.clone())
-                .collect();
-            for id in victims {
-                self.hibernate_tab(&id);
-            }
-        }
-    }
-
     // ---- Command bar commands (">") -------------------------------------------------------------
 
     fn command_suggestions(&self, q: &str) -> Vec<Suggestion> {
@@ -944,20 +960,25 @@ impl BrowserController {
         let q = raw.to_lowercase();
         if q == "t3" || q.starts_with("t3 ") {
             let search = q.strip_prefix("t3").unwrap_or_default().trim();
-            let pins: Vec<_> = self.t3_pins().into_iter()
-                .filter(|pin| pin.thread_id.to_lowercase().contains(search))
+            let mut pins: Vec<_> = self.t3_pins().into_iter()
+                .filter(|pin| pin.name().to_lowercase().contains(search) || pin.thread_id.to_lowercase().contains(search))
                 .take(8)
                 .map(|pin| Suggestion {
                     title: pin.name(),
-                    detail: "Open thread".into(),
+                    detail: "Pinned T3 chat".into(),
                     target: format!("cmd:t3-open:{}", pin.id),
                     icon: None,
                     lucide: "message-square",
                 })
                 .collect();
-            if !pins.is_empty() {
-                return pins;
-            }
+            pins.push(Suggestion {
+                title: "Find T3 chats".into(),
+                detail: "Search all chats · ⌥⌘K".into(),
+                target: "cmd:t3-chats".into(),
+                icon: None,
+                lucide: "message-square",
+            });
+            return pins;
         }
         let mut cmds: Vec<(String, String, &'static str)> = [
             ("Reader mode", "cmd:reader", "book-open"),
@@ -968,6 +989,7 @@ impl BrowserController {
             ("Split view with last tab", "cmd:split", "columns-2"),
             ("Close split view", "cmd:unsplit", "square"),
             ("Pin or unpin this tab", "cmd:pin", "pin"),
+            ("Ask agent to change an element…", "cmd:point-edit", "mouse-pointer-2"),
             ("Inspector", "cmd:inspect", "scan-line"),
             ("Review preview", "cmd:review preview", "scan-line"),
             ("Reopen closed tab", "cmd:reopen", "rotate-ccw"),
@@ -978,13 +1000,25 @@ impl BrowserController {
             ("New tab group", "cmd:group", "folder-plus"),
             ("History", "cmd:history", "history"),
             ("Add to favorites", "cmd:favorite", "star"),
-            ("Private browsing", "cmd:private", "venetian-mask"),
+            ("End private session", "cmd:end-private", "x"),
+            ("Move tab to new window", "cmd:move-window", "app-window"),
+            ("Terminal", "cmd:terminal", "terminal"),
+            ("Open local preview", "cmd:preview", "play"),
+            ("Send to agent…", "cmd:send-agent", "send"),
+            ("Find T3 chats", "cmd:t3-chats", "message-square"),
+            ("Back to T3 chat", "cmd:return-chat", "message-square"),
+            (if self.current_chat_pin().is_some() {"Unpin T3 chat from dock"} else {"Pin T3 chat to dock"}, "cmd:pin-chat", "pin"),
+            ("Recent browser agent actions", "cmd:activity", "history"),
+            ("Pause or resume all browser agents", "cmd:pause-agents", "pause"),
+            ("Agent inbox", "cmd:agents", "inbox"),
+            ("Switch workspace", "cmd:workspaces", "layers"),
+            ("New private tab", "cmd:private", "venetian-mask"),
             ("Copy screenshot of page", "cmd:screenshot", "camera"),
             ("Organize tabs with AI", "cmd:organize", "wand-sparkles"),
             ("AI usage", "cmd:usage", "gauge"),
-            ("Read later (⌘D)", "cmd:later", "bookmark-plus"),
-            ("Read later list", "cmd:later-list", "bookmark"),
-            ("Morning brief", "cmd:brief", "sunrise"),
+            ("Save page · Favorites or Read later (⌘D)", "cmd:save-page", "bookmark-plus"),
+            ("Library · Favorites, history and read later", "cmd:later-list", "bookmark"),
+            ("Start page", "cmd:brief", "sunrise"),
             ("Summarize this page", "cmd:summarize", "text"),
             ("Translate this page to English", "cmd:translate:English", "languages"),
             ("Translate this page to Danish", "cmd:translate:Danish", "languages"),
@@ -993,9 +1027,20 @@ impl BrowserController {
             ("Share link…", "cmd:share", "share"),
             ("Ask all my tabs", "cmd:ask-tabs", "messages-square"),
             ("Space notes for the AI", "cmd:space-notes", "notebook-pen"),
+            ("Files in this workspace", "cmd:files", "folder"),
+            ("Quick Open", "cmd:quick-open", "file-search"),
             ("Changes in this project", "cmd:changes", "git-compare"),
         ]
         .into_iter()
+        .filter(|(_, c, _)| match *c {
+            "cmd:split" => self.split_pair.is_none() && self.tabs.iter().filter(|t| t.space_id == self.config.current_space).count()>1,
+            "cmd:unsplit" => self.split_pair.is_some(),
+            "cmd:end-private" => self.config.current_space == "private",
+            "cmd:return-chat" => self.config.current_space != "private" && (self.continuity.chat.is_some() || self.last_pinned_chat().is_some()),
+            "cmd:pin-chat" => self.side_open && matches!(self.side_kind, SideKind::T3(_) | SideKind::T3Launcher),
+            "cmd:agents" | "cmd:send-agent" | "cmd:terminal" | "cmd:preview" | "cmd:history" | "cmd:brief" | "cmd:later-list" => self.config.current_space != "private",
+            _ => true,
+        })
         .map(|(t, c, i)| (t.to_string(), c.to_string(), i))
         .collect();
         for sp in &self.config.spaces {
@@ -1005,7 +1050,7 @@ impl BrowserController {
         }
         let mut out: Vec<Suggestion> = cmds
             .into_iter()
-            .filter(|(t, _, _)| q.is_empty() || t.to_lowercase().contains(&q))
+            .filter(|(t, _, _)| q.is_empty() || t.to_lowercase().contains(&q) || (q == "home" && t == "Start page"))
             .take(8)
             .map(|(t, target, icon)| Suggestion { title: t, detail: String::new(), target, icon: None, lucide: icon })
             .collect();
@@ -1032,7 +1077,7 @@ impl BrowserController {
             out.push(Suggestion {
                 title: "New project from GitHub… (type “> project owner/repo”)".into(),
                 detail: String::new(),
-                target: "cmd:noop".into(),
+                target: "cmd:new-workspace".into(),
                 icon: None,
                 lucide: "folder-git-2",
             });
@@ -1052,7 +1097,7 @@ impl BrowserController {
             out.push(Suggestion {
                 title: "New space… (type “> space Work”)".into(),
                 detail: String::new(),
-                target: "cmd:noop".into(),
+                target: "cmd:new-workspace".into(),
                 icon: None,
                 lucide: "layers",
             });
@@ -1070,8 +1115,22 @@ impl BrowserController {
     fn run_command(&mut self, cmd: &str) {
         let active = self.active_tab_id.clone();
         match cmd {
+            "new-window-tab" => self.new_page_tab(true),
+            "move-window" => { if let Some(id)=active {self.detach_page(&id);} }
+            "point-edit" => {
+                if !self.inspector_is_open() { self.open_inspector(); }
+                self.pick_inspector_element();
+                self.inspector.point_edit = self.inspector.picking.is_some();
+            }
             "inspect" => self.open_inspector(),
+            "workspaces" => self.open_workspaces(crate::workspaces::Mode::Switcher),
+            "activity" => self.show_agent_activity(),
+            "pause-agents" => self.toggle_agent_pause(),
+            "agents" => self.open_workspaces(crate::workspaces::Mode::Agents),
+            "terminal" => self.toggle_terminal(),
             "changes" => self.open_changes(),
+            "files" => self.open_files(),
+            "quick-open" => self.open_quick_open(),
             cmd if cmd.starts_with("project:") => {
                 let repo = cmd["project:".len()..].to_string();
                 self.create_project_space(&repo);
@@ -1102,7 +1161,14 @@ impl BrowserController {
             "mini-close" => self.close_mini(false),
             "mini-return" => self.close_mini(true),
             "history" => self.set_side_panel(Some(SideKind::History)),
-            "private" => self.toggle_private(),
+            "private" => self.new_private_tab(),
+            "end-private" => self.end_private(),
+            "preview" => self.open_local_preview(),
+            "new-workspace" => self.open_workspaces(crate::workspaces::Mode::Create),
+            "send-agent" => self.open_handoff(vec![]),
+            "t3-chats" => self.toggle_t3_menu(),
+            "return-chat" => self.return_chat(),
+            "pin-chat" => self.pin_current_t3_chat(),
             "screenshot" => self.copy_screenshot(),
             "organize" => self.ai_organize_tabs(),
             "favorite" => {
@@ -1140,6 +1206,7 @@ impl BrowserController {
             "print" => self.print_page(),
             "downloads" => DispatchQueue::main().exec_async(pop_downloads_menu),
             "settings" => self.open_settings_page(),
+            "save-page" => self.save_page_sheet(),
             "later" => self.save_read_later(),
             "later-list" => self.open_velox_page(crate::settings_page::LATER_URL),
             "brief" => self.open_velox_page(crate::settings_page::START_URL),
@@ -1287,11 +1354,17 @@ impl BrowserController {
             &self.palette,
             &target,
         );
+        if self.workspace_ui.open.is_none() && self.command_bar.is_none() && self.switcher.is_none() && self.peek.is_none() {
+            let _ = self.window.makeFirstResponder(Some(&prompt.cancel));
+        }
         self.cred_prompt = Some((prompt, action));
     }
 
     fn answer_credentials(&mut self, accept: bool) {
         let Some((prompt, action)) = self.cred_prompt.take() else { return };
+        if self.focus_is_in(&prompt.panel) {
+            self.focus_page();
+        }
         prompt.dismiss();
         if !accept {
             return;
@@ -1355,6 +1428,9 @@ impl BrowserController {
     /// Writes a picture of the current page so the next launch can show it instantly.
     fn save_launch_frame(&mut self) -> bool {
         self.persist_session();
+        if self.config.current_space=="private" || self.active_tab_id.as_ref().is_some_and(|id| self.agent.isolated(id) || self.dev_preview.tabs.contains_key(id)) {
+            return false;
+        }
         let Some(wv) = self.active_webview() else { return false };
         let url = self.active_tab_idx().map(|i| self.tabs[i].url.clone()).unwrap_or_default();
         let (png, url_path) = launch_frame_paths();
@@ -1543,21 +1619,26 @@ impl BrowserController {
         let b = root.bounds();
         let (web, _) = self.content_frames(false);
         let mut items = vec![
-            crate::dock::DockItem { tag: 0, title: "Claude".into(), icon: "sparkles", image: crate::dock::brand_logo("claude", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 0), ring: crate::dock::usage_used(self.usage_data.first()) },
-            crate::dock::DockItem { tag: 1, title: "Gemini".into(), icon: "sparkles", image: crate::dock::brand_logo("gemini", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 1), ring: crate::dock::usage_used(self.usage_data.get(1)) },
-            crate::dock::DockItem { tag: 2, title: "ChatGPT".into(), icon: "sparkles", image: crate::dock::brand_logo("openai", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 2), ring: crate::dock::usage_used(self.usage_data.get(2)) },
+            crate::dock::DockItem { tag: 0, title: "Claude".into(), icon: "sparkles", image: crate::dock::brand_logo("claude", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 0), ring: crate::dock::usage_used(self.usage_data.first()), avatar: None },
+            crate::dock::DockItem { tag: 1, title: "Gemini".into(), icon: "sparkles", image: crate::dock::brand_logo("gemini", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 1), ring: crate::dock::usage_used(self.usage_data.get(1)), avatar: None },
+            crate::dock::DockItem { tag: 2, title: "ChatGPT".into(), icon: "sparkles", image: crate::dock::brand_logo("openai", 18.0), active: self.usage_tip.as_ref().is_some_and(|t| t.tag == 2), ring: crate::dock::usage_used(self.usage_data.get(2)), avatar: None },
         ];
+        // Keep the search popover anchored while adding or removing pins.
+        let pins = self.pinned_dock_items();
         items.push(crate::dock::DockItem {
             tag: crate::dock::T3_LAUNCHER_TAG,
-            title: "T3 Code".into(),
+            title: "Find T3 chats (⌥⌘K)".into(),
             icon: "messages-square",
             image: None,
             active: false,
             ring: None,
+            avatar: None,
         });
+        // T3 chats pinned to this workspace
+        let mut shown = 1 + pins.len();
+        items.extend(pins);
         // Apps for every space plus the current space's own apps
         let cur = self.config.current_space.clone();
-        let mut shown = 1usize;
         for (i, a) in self.config.dock_apps.iter().enumerate() {
             if !(a.space_id.is_empty() || a.space_id == cur) {
                 continue;
@@ -1570,9 +1651,10 @@ impl BrowserController {
                 image: self.favicons.get(&host_of(&a.url)).cloned(),
                 active: self.side_open && self.side_kind == SideKind::App(i),
                 ring: None,
+                avatar: None,
             });
         }
-        items.push(crate::dock::DockItem { tag: -1, title: "Add an app (any website)".into(), icon: "plus", image: None, active: false, ring: None });
+        items.push(crate::dock::DockItem { tag: -1, title: "Add an app (any website)".into(), icon: "plus", image: None, active: false, ring: None, avatar: None });
         let h = crate::dock::Dock::height_for(shown).min(web.size.height);
         let inset = if self.config.appearance.liquid_glass { 6.0 } else { 0.0 };
         let frame = CGRect::new(
@@ -1604,6 +1686,16 @@ impl BrowserController {
             }
             -1 => {
                 self.open_command_bar(None, "> app ");
+                return;
+            }
+            t if t >= PIN_TAG_BASE => {
+                let id = (t - PIN_TAG_BASE) as i64;
+                if self.side_open && self.side_kind == SideKind::T3(id) {
+                    self.set_side_panel(None);
+                } else {
+                    self.open_t3_pin(id);
+                }
+                self.layout_dock();
                 return;
             }
             0..=2 => {
@@ -1673,7 +1765,7 @@ impl BrowserController {
 
     /// Reads Claude / Gemini / Grok usage on a background thread, then renders.
     fn refresh_usage(&mut self) {
-        if self.usage_loading {
+        if !self.config.ai.usage_enabled || self.usage_loading {
             return;
         }
         self.usage_loading = true;
@@ -1694,6 +1786,15 @@ impl BrowserController {
         codex: Option<velox_core::ai_usage::ProviderUsage>,
     ) {
         self.usage_loading = false;
+        if !self.config.ai.usage_enabled {return;}
+        // A failed refresh (rate limit, offline) keeps the last good numbers instead of blanking them.
+        let keep = |new: velox_core::ai_usage::ProviderUsage, old: Option<&velox_core::ai_usage::ProviderUsage>| match old {
+            Some(old) if new.windows.is_empty() && !old.windows.is_empty() => old.clone(),
+            _ => new,
+        };
+        let claude = keep(claude, self.usage_data.first());
+        let gemini = keep(gemini, self.usage_data.get(1));
+        let codex = codex.map(|c| keep(c, self.usage_data.get(2)));
         self.usage_data = vec![claude, gemini];
         if let Some(codex) = codex {
             self.usage_data.push(codex);
@@ -1728,6 +1829,7 @@ impl BrowserController {
     fn toggle_favorite(&mut self, tab_id: &str) {
         let Some(t) = self.tabs.iter().find(|t| t.id == tab_id) else { return };
         let (url, title) = (t.url.clone(), t.title.clone());
+        if t.space_id=="private" || self.agent.isolated(tab_id) {self.show_toast("Open a regular tab to save a favorite");return;}
         if self.storage.is_favorite(&url) {
             let _ = self.storage.remove_favorite(&url);
             self.show_toast("Removed from favorites");
@@ -1735,6 +1837,7 @@ impl BrowserController {
             let _ = self.storage.add_favorite(&url, &title);
             self.show_toast("Added to favorites");
         }
+        self.push_page_states();
     }
 
     /// 8 allow ads, 9 remember zoom, 10 reset camera/mic, 11 clear site data
@@ -1777,7 +1880,7 @@ impl BrowserController {
             }
             11 => {
                 let space = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.space_id.clone()).unwrap_or_default();
-                let store = self.space_data_store(&space).unwrap_or_else(|| unsafe { objc2_web_kit::WKWebsiteDataStore::defaultDataStore(self.mtm) });
+                let store = self.agent.isolated_store(tab_id).or_else(||self.preview_data_store(tab_id)).or_else(||self.space_data_store(&space)).unwrap_or_else(|| unsafe { objc2_web_kit::WKWebsiteDataStore::defaultDataStore(self.mtm) });
                 let types = unsafe { objc2_web_kit::WKWebsiteDataStore::allWebsiteDataTypes(self.mtm) };
                 let host2 = host.clone();
                 let store2 = store.clone();
@@ -1788,15 +1891,16 @@ impl BrowserController {
                         .into_iter()
                         .filter(|r| {
                             let name = unsafe { r.displayName() }.to_string();
-                            host2.ends_with(&name) || name.ends_with(&host2)
+                            site_matches(&host2,&name)
                         })
                         .collect();
                     let arr = objc2_foundation::NSArray::from_retained_slice(&matching);
-                    let done = block2::RcBlock::new(|| {});
+                    let cleared = format!("Cleared data for {host2}");
+                    let done = block2::RcBlock::new(move || {with_controller(|c|c.show_toast(&cleared));});
                     unsafe { store2.removeDataOfTypes_forDataRecords_completionHandler(&types2, &arr, &done) };
                 });
                 unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &fetched) };
-                self.show_toast(&format!("Cleared data for {host}"));
+
             }
             _ => {}
         }
@@ -1840,22 +1944,33 @@ impl BrowserController {
     }
 
     /// Private mode: a temporary space with no history and a throwaway cookie store.
-    fn toggle_private(&mut self) {
+    fn end_private(&mut self) {
         if self.config.current_space == "private" {
             let ids: Vec<String> = self.tabs.iter().filter(|t| t.space_id == "private").map(|t| t.id.clone()).collect();
-            self.switch_space("default");
+            let previous = self.continuity.previous.take().filter(|id| self.config.spaces.iter().any(|s| s.id == *id)).unwrap_or_else(|| "default".into());
+            self.switch_space(&previous);
             for id in ids {
                 self.close_tab(&id);
             }
             self.closed_tabs.retain(|c| c.space_id != "private");
             self.config.spaces.retain(|s| s.id != "private");
             let _ = self.config.save(&velox_core::config_path());
+            self.continuity.layouts.remove("private");
             self.private_store = None;
             self.refresh_space_button();
             self.layout_all();
-            self.show_toast("Private browsing ended — nothing was kept");
+            self.show_toast("Private tabs closed and session cleared");
             return;
         }
+    }
+
+    fn new_private_tab(&mut self) {
+        if self.config.current_space == "private" {
+            self.open_tab(Some("about:blank".into()), None, true);
+            self.open_command_bar(self.active_tab_id.clone(), "");
+            return;
+        }
+        self.continuity.previous = Some(self.config.current_space.clone());
         if self.private_store.is_none() {
             self.private_store = Some(unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(self.mtm) });
         }
@@ -1866,11 +1981,14 @@ impl BrowserController {
                 color: "#52525B".into(),
                 icon: "venetian-mask".into(),
                 ai_context: String::new(),
+                icon_custom: false,
                 repo: Default::default(),
             });
         }
+        let existing = self.tabs.iter().any(|t| t.space_id == "private");
         self.switch_space("private");
-        self.open_command_bar(None, "");
+        if existing { self.open_tab(Some("about:blank".into()), None, true); }
+        self.open_command_bar(self.active_tab_id.clone(), "");
     }
 
     fn show_toast(&mut self, text: &str) {
@@ -1878,21 +1996,7 @@ impl BrowserController {
             old.removeFromSuperview();
         }
         let Some(root) = self.window.contentView() else { return };
-        let page = self.web_viewport.frame();
-        let w = (text.chars().count() as CGFloat * 7.2 + 36.0).clamp(120.0, 420.0);
-        let frame = CGRect::new(CGPoint::new(page.origin.x + (page.size.width - w) / 2.0, page.origin.y + 22.0), CGSize::new(w, 34.0));
-        let panel = theme::glass_panel(self.mtm, frame, 17.0);
-        let label = NSTextField::labelWithString(&NSString::from_str(text), self.mtm);
-        label.setFont(Some(&theme::font_medium(13.0)));
-        label.setTextColor(Some(&self.palette.text_primary));
-        label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        label.setFrame(CGRect::new(CGPoint::new(0.0, 8.0), CGSize::new(w, 18.0)));
-        let content = NSView::initWithFrame(NSView::alloc(self.mtm), CGRect::new(CGPoint::new(0.0, 0.0), frame.size));
-        theme::style_view_layer(&content, Some(&*self.palette.elevated_bg.colorWithAlphaComponent(0.75)), None, 17.0);
-        content.addSubview(&label);
-        theme::glass_set_content(&panel, &content);
-        root.addSubview(&panel);
-        anim::pop_in(&panel, 0.95, 0.18);
+        let panel = crate::overlays::toast(self.mtm, &root, self.web_viewport.frame(), text, &self.palette);
         self.toast = Some(panel);
         let _ = DispatchQueue::main().after(
             dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(1700)).unwrap_or(dispatch2::DispatchTime::NOW),
@@ -1941,7 +2045,12 @@ impl BrowserController {
 
     /// Sends the current settings to every open settings page.
     fn push_settings_state(&self) {
-        let state = crate::settings_page::state(&self.config, &self.discovered_clis, self.palette.is_dark);
+        let mut state = crate::settings_page::state(&self.config, &self.discovered_clis, self.palette.is_dark);
+        state["meta"]["connections"] = serde_json::json!({
+            "t3": self.agents_message().unwrap_or("Connected"),
+            "preview": self.preview_summary().unwrap_or_else(||"No preview detected. Open Local Preview to check this workspace.".into()),
+            "agent": self.agent.status_label()
+        });
         let js = format!("window.veloxSettings && veloxSettings.load({state})");
         for t in &self.tabs {
             if crate::settings_page::is_settings_url(&t.url) {
@@ -1963,10 +2072,13 @@ impl BrowserController {
         let dock_changed = new_cfg.dock_apps != self.config.dock_apps || new_cfg.appearance.show_dock != self.config.appearance.show_dock;
         let style_changed = new_cfg.focus_mods.site_choice != self.config.focus_mods.site_choice;
         self.config = new_cfg;
-        if path == "/ai/preferred_cli" {
-            if let Some(i) = self.discovered_clis.iter().position(|c| c.id == self.config.ai.preferred_cli) {
-                self.ai_drawer.pick_cli(i, &self.palette);
-            }
+        if path == "/ai/check_updates" { sparkle_update(self.config.ai.check_updates,false); }
+        if path == "/ai/usage_enabled" {
+            self.usage_data.clear(); self.usage_fetched=None; self.refresh_usage();
+        }
+        if path == "/ai/routes" || path == "/ai/preferred_cli" {
+            self.ai_drawer.new_chat();
+            self.sync_workspace_assistant();
         }
         if path == "/ai/include_page_text" && self.ai_drawer.context_on != self.config.ai.include_page_text {
             self.ai_drawer.toggle_context(&self.palette);
@@ -2073,7 +2185,7 @@ impl BrowserController {
     }
 
     fn run_tabs_prompt(&mut self, pages: String) {
-        let cli_id = self.ai_drawer.selected_cli_id();
+        let cli_id = self.assistant_for("summary");
         let mut cfg = self.config.ai.clone();
         cfg.include_page_text = false;
         let prompt = format!(
@@ -2112,7 +2224,7 @@ impl BrowserController {
             "Group these browser tabs into 2–5 groups. Reply with ONLY a JSON array like \
              [{{\"name\":\"Work\",\"icon\":\"briefcase\",\"tabs\":[0,2]}}] — icon must be a Lucide icon name. Tabs:\n{lines}"
         );
-        let cli_id = self.ai_drawer.selected_cli_id();
+        let cli_id = self.assistant_for("organize");
         let mut cfg = self.config.ai.clone();
         cfg.include_page_text = false;
         let ids: Vec<String> = list.into_iter().map(|(id, _, _)| id).collect();
@@ -2203,6 +2315,9 @@ impl BrowserController {
                     b.setAction(Some(sel!(onSelectTab:)));
                     b.setMenu(Some(&self.tab_menu(tag as usize, t)));
                 }
+                if self.agent.controls(&t.id) {
+                    crate::agent_overlay::add_tab_dot(&b, 1.0);
+                }
                 views.push(b.into_super().into_super());
             }
             y += ((pinned.len() + per_row - 1) / per_row) as CGFloat * 36.0 + 8.0;
@@ -2225,8 +2340,18 @@ impl BrowserController {
                 views.insert(0, bg);
             }
         };
+        let pair = self.split_pair.clone().filter(|(l,r)|self.tabs.iter().all(|t|!t.pinned || (&t.id!=l && &t.id!=r)));
+        let mut drawn=false;
         for ti in order {
             let t = &self.tabs[ti];
+            if let Some((l,r))=pair.as_ref().filter(|(l,r)|t.id==*l || t.id==*r) {
+                if !drawn {
+                    views.push(self.split_chip(l,r,CGRect::new(CGPoint::new(6.,y),CGSize::new(w-12.,ROW))));
+                    y+=ROW+2.;
+                    drawn=true;
+                }
+                continue;
+            }
             if t.pinned {
                 continue;
             }
@@ -2303,6 +2428,7 @@ impl BrowserController {
                 b.setMenu(Some(&self.tab_menu(tag as usize, t)));
             }
             row.addSubview(&b);
+            self.tab_title_buttons.insert(t.id.clone(), b);
             {
                 let x = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::new(CGPoint::new(w - 12.0 - indent - 26.0, 6.0), CGSize::new(18.0, 18.0)));
                 x.setBordered(false);
@@ -2314,8 +2440,12 @@ impl BrowserController {
                     x.setTarget(Some(&target_obj));
                     x.setAction(Some(sel!(onCloseTabBtn:)));
                 }
+                crate::hover::attach(&x);
                 row.set_close_button(&x);
                 row.addSubview(&x);
+            }
+            if self.agent.controls(&t.id) {
+                crate::agent_overlay::add_tab_dot(&row, 23.0);
             }
             views.push(objc2::rc::Retained::into_super(row));
             y += ROW + 2.0;
@@ -2335,6 +2465,7 @@ impl BrowserController {
         unsafe {
             add.setTarget(Some(&target_obj));
             add.setAction(Some(sel!(onNewTab:)));
+            crate::hover::attach(&add);
         }
         views.push(add.into_super().into_super());
         y += ROW + 8.0;
@@ -2596,6 +2727,9 @@ pub fn close_tab_at(tag: isize) {
 pub fn on_settings_message(_wv: &WKWebView, json: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
     match v["kind"].as_str().unwrap_or("") {
+        "provider" | "release-check" | "setup-t3" | "provider-dock" | "rescan" | "setup-library" | "setup-finish" => {
+            with_controller(|c| c.provider_action(_wv,&v));
+        }
         "settings-ready" => {
             with_controller(|c| c.push_settings_state());
         }
@@ -2612,6 +2746,32 @@ pub fn on_settings_message(_wv: &WKWebView, json: &str) {
                 if c.config.spaces.iter().any(|s| s.id == id && s.id != "private") {
                     c.link_space_repo(id, github, path);
                 }
+            });
+        }
+        "settings-icon-search" => {
+            let q: String = v["q"].as_str().unwrap_or("").chars().take(60).collect();
+            let icons: Vec<serde_json::Value> = crate::icons::search(&q, 96)
+                .into_iter()
+                .filter_map(|name| crate::icons::body(name).map(|b| serde_json::json!({ "name": name, "body": b })))
+                .collect();
+            let reply = serde_json::json!({ "q": q, "icons": icons }).to_string();
+            with_controller(|c| {
+                for t in &c.tabs {
+                    if crate::settings_page::is_settings_url(&t.url) {
+                        if let Some(ref wv) = t.web_view {
+                            webview::run_js_void(wv, &format!("window.veloxSettings && veloxSettings.icons && veloxSettings.icons({reply})"));
+                        }
+                    }
+                }
+            });
+        }
+        "settings-space-delete" => {
+            let id = v["space"].as_str().unwrap_or("").to_string();
+            with_controller(|c| {
+                if id != "default" && id != "private" {
+                    c.delete_space(&id);
+                }
+                c.push_settings_state();
             });
         }
         "space-unlink-repo" => {
@@ -2652,6 +2812,7 @@ pub fn on_settings_message(_wv: &WKWebView, json: &str) {
 impl BrowserController {
     /// Switches to an open velox:// page (same path) or opens it.
     fn open_velox_page(&mut self, url: &str) {
+        if self.config.current_space=="private" {self.show_toast("Leave private browsing to open this page");return;}
         let base = url.split('#').next().unwrap_or(url);
         if let Some(id) = self
             .tabs
@@ -2694,8 +2855,8 @@ impl BrowserController {
                 c.show_toast("Saved to Read later");
                 c.push_page_states();
                 // Two-sentence summary in the background, if an assistant is installed
-                if ctx.text.len() > 400 && !c.discovered_clis.is_empty() {
-                    let cli = c.ai_drawer.selected_cli_id();
+                if c.config.ai.auto_summary && ctx.text.len() > 400 && !c.discovered_clis.is_empty() {
+                    let cli = c.assistant_for("summary");
                     let mut cfg = c.config.ai.clone();
                     cfg.include_page_text = true;
                     std::thread::spawn(move || {
@@ -2789,7 +2950,7 @@ impl BrowserController {
     }
 
     fn run_on_pages(&self, prefix: &str, js: &str) {
-        for t in self.tabs.iter().filter(|t| t.url.starts_with(prefix)) {
+        for t in self.tabs.iter().filter(|t| t.space_id == self.config.current_space && t.space_id != "private" && t.url.starts_with(prefix)) {
             if let Some(ref wv) = t.web_view {
                 webview::run_js_void(wv, js);
             }
@@ -2797,7 +2958,7 @@ impl BrowserController {
     }
 
     fn later_state(&self) -> serde_json::Value {
-        serde_json::json!({ "items": self.storage.later_list(), "dark": self.palette.is_dark, "accent": self.config.appearance.accent_hex })
+        serde_json::json!({ "folders":self.storage.favorite_folders(), "favorites": self.storage.list_favorites(), "history": self.storage.search_history("", 500).unwrap_or_default(), "items": self.storage.later_list(), "dark": self.palette.is_dark, "accent": self.config.appearance.accent_hex })
     }
 
     fn start_state(&self) -> serde_json::Value {
@@ -2811,11 +2972,22 @@ impl BrowserController {
                 let used = crate::dock::usage_used(Some(u))?;
                 let reset = u.windows.iter().max_by(|a, b| a.used_pct.total_cmp(&b.used_pct)).and_then(|w| w.resets_at.clone());
                 let color = match i { 0 => "#D97757", 1 => "#7B6CF0", _ if self.palette.is_dark => "#ECECEC", _ => "#0D0D0D" };
-                Some(serde_json::json!({ "name": n, "used": (used * 100.0).round(), "reset": reset, "color": color }))
+                let windows: Vec<_> = u.windows.iter().filter(|w| w.label == "5 hours" || w.label == "Week")
+                    .map(|w| serde_json::json!({ "label": if w.label == "5 hours" { "5h" } else { "Week" }, "used": w.used_pct.round() }))
+                    .collect();
+                Some(serde_json::json!({ "name": n, "used": (used * 100.0).round(), "reset": reset, "color": color, "logo": crate::dock::brand_svg(i), "windows": windows }))
             })
             .collect();
+        let mut recent: Vec<_> = self.tabs.iter().filter(|t| t.space_id == self.config.current_space && t.space_id != "private" && t.url.starts_with("http") && !self.agent.isolated(&t.id)).collect();
+        recent.sort_by_key(|t|std::cmp::Reverse(t.last_active_unix));
+        let recent: Vec<_> = recent.iter().take(3).map(|t|serde_json::json!({"id":t.id,"title":if t.title.is_empty() {host_of(&t.url)} else {t.title.clone()}})).collect();
         let later: Vec<_> = self.storage.later_list().into_iter().filter(|l| !l.read).take(3).collect();
         serde_json::json!({
+            "recent": recent,
+            "project": self.preview_checkout().is_some(),
+            "preview": self.preview_summary(),
+            "pin": self.last_pinned_chat().map(|p|p.name()),
+            "widgets": self.continuity.widgets,
             "name": first,
             "dark": self.palette.is_dark,
             "accent": self.config.appearance.accent_hex,
@@ -2830,34 +3002,45 @@ impl BrowserController {
 
     /// Refreshes YouTube subscriptions + X unread for the start page (at most every 10 min).
     fn refresh_brief_data(&mut self) {
+        let visible = |key: &str| self.continuity.widgets.as_ref().is_none_or(|list|list.iter().any(|k|k==key));
+        let usage=visible("usage");
         let fresh = |v: &Option<(Instant, String)>| v.as_ref().is_some_and(|(t, _)| t.elapsed().as_secs() < 600);
-        if self.brief_loading || (fresh(&self.brief_yt) && fresh(&self.brief_x)) {
+        let yt=visible("youtube") && !fresh(&self.brief_yt);
+        let x=visible("x") && !fresh(&self.brief_x);
+        if self.brief_loading || (!yt && !x && (!usage || self.usage_fetched.is_some_and(|t|t.elapsed().as_secs()<120))) {
             return;
         }
-        self.brief_loading = true;
-        if self.usage_fetched.is_none_or(|t| t.elapsed().as_secs() > 120) {
+        if self.config.current_space=="private" {return;}
+        self.brief_loading = yt || x;
+        if usage && self.usage_fetched.is_none_or(|t| t.elapsed().as_secs() > 120) {
             self.refresh_usage();
         }
         let Some(root) = self.window.contentView() else { return };
-        crate::fetcher::fetch(&root, "https://www.youtube.com/robots.txt", crate::fetcher::YT_SUBS_JS, |res| {
+        if yt { crate::fetcher::fetch(&root, "https://www.youtube.com/robots.txt", crate::fetcher::YT_SUBS_JS, move |res| {
             with_controller(|c| {
+                if !x { c.brief_loading=false; }
                 c.brief_yt = Some((Instant::now(), res.unwrap_or_else(|| "null".into())));
                 c.push_page_states();
             });
-        });
-        crate::fetcher::fetch(&root, "https://x.com/robots.txt", crate::fetcher::X_BADGE_JS, |res| {
+        }); }
+        if x { crate::fetcher::fetch(&root, "https://x.com/robots.txt", crate::fetcher::X_BADGE_JS, |res| {
             with_controller(|c| {
-                c.brief_x = Some((Instant::now(), res.unwrap_or_else(|| "null".into())));
+                let data = res.unwrap_or_else(|| {
+                    let mut old = c.brief_x.as_ref().and_then(|(_,s)|serde_json::from_str::<serde_json::Value>(s).ok()).filter(|v|v.get("updated").is_some()).unwrap_or_else(||serde_json::json!({}));
+                    old["stale"] = true.into();
+                    old.to_string()
+                });
+                c.brief_x = Some((Instant::now(), data));
                 c.brief_loading = false;
                 c.push_page_states();
             });
-        });
+        }); }
     }
 
     /// Opens the start page on the first launch of the day.
     fn maybe_morning_brief(&mut self) {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        if !self.config.appearance.morning_brief || self.config.last_brief_day == today {
+        if self.config.current_space == "private" || !self.config.appearance.morning_brief || self.config.last_brief_day == today {
             return;
         }
         self.config.last_brief_day = today;
@@ -2874,7 +3057,45 @@ pub fn on_page_message(wv: &WKWebView, host: &str, json: &str) {
     let host = host.to_string();
     with_controller(move |c| {
         let tab_id = c.tabs.iter().find(|t| t.web_view.as_ref().is_some_and(|w| Retained::as_ptr(w) as usize == wv_ptr)).map(|t| t.id.clone());
+        if c.config.current_space == "private" || !c.tabs.iter().any(|t| Some(&t.id)==tab_id.as_ref() && t.space_id==c.config.current_space && t.url.starts_with(&format!("velox://{host}"))) {return}
         match kind.as_str() {
+            "widgets" if host=="start" => {
+                if let Ok(prefs) = serde_json::from_value::<Vec<String>>(v["visible"].clone()) {
+                    c.continuity.widgets = Some(prefs.into_iter().filter(|k|matches!(k.as_str(),"youtube"|"x"|"usage"|"later"|"recent")).take(5).collect());
+                    let _ = std::fs::write(velox_core::data_dir().join("widgets.json"),serde_json::to_vec(&c.continuity.widgets).unwrap_or_default());
+                    c.refresh_brief_data();
+                    c.push_page_states();
+                }
+            }
+            "resume" if host=="start" => {
+                if let Some(id) = v["tab"].as_str().filter(|id|c.tabs.iter().any(|t| t.id==*id && t.space_id==c.config.current_space)) {c.activate_tab(id);}
+            }
+            "project-preview" if host=="start" => c.open_local_preview(),
+            "project-chat" if host=="start" => {
+                c.return_chat();
+            }
+            "move-favorite" if host=="later" => {
+                if let (Some(url),Some(folder))=(v["url"].as_str(),v["folder"].as_str()) {
+                    if c.storage.move_favorite(url,folder).is_ok() {c.push_page_states();}
+                }
+            }
+            "remove-favorite" if host=="later" => {
+                if let Some(url) = v["url"].as_str() {let _ = c.storage.remove_favorite(url); c.push_page_states();}
+            }
+            "import-favorites" if host=="later" => {
+                let mut count=0;
+                for item in v["items"].as_array().into_iter().flatten().take(5000) {
+                    if let Some(url)=item["url"].as_str().filter(|s| library_url(s)) {
+                        if !c.storage.is_favorite(url) && c.storage.add_favorite(url,&item["title"].as_str().unwrap_or("").chars().take(256).collect::<String>()).is_ok() {
+                            if let Some(folder)=item["folder"].as_str() {let _=c.storage.move_favorite(url,folder);}
+                            count+=1;
+                        }
+                    }
+                }
+                c.push_page_states();
+                c.show_toast(&format!("Imported {count} favorites"));
+            }
+            "export-favorites" if host=="later" => c.export_favorites(),
             "page-ready" => {
                 if host == "start" {
                     c.refresh_brief_data();
@@ -2941,13 +3162,23 @@ pub fn install_tab_drag_monitor() {
         let p = event.locationInWindow();
         match event.r#type() {
             NSEventType::LeftMouseDown => {
+                // A click in the other half of a split focuses that tab (and still reaches the page)
+                with_controller(|c| {
+                    if event.window(c.mtm).is_some_and(|w| std::ptr::eq(&*w, &*c.window)) {
+                        c.focus_split_pane_at(p);
+                    }
+                });
                 let flags = event.modifierFlags();
                 if flags.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Command | NSEventModifierFlags::Shift | NSEventModifierFlags::Option)
                     || event.clickCount() > 1
                 {
                     return ev.as_ptr();
                 }
-                let Some((id, title)) = with_controller(|c| c.tab_title_at(p)).flatten() else { return ev.as_ptr() };
+                let Some((id, title)) = with_controller(|c| {
+                    c.hide_tab_preview();
+                    let window = event.window(c.mtm)?;
+                    std::ptr::eq(&*window, &*c.window).then(|| c.tab_title_at(p)).flatten()
+                }).flatten() else { return ev.as_ptr() };
                 TAB_DRAG.with(|d| *d.borrow_mut() = Some(TabDrag { tab_id: id, title, start: p, active: false }));
                 std::ptr::null_mut()
             }
@@ -2958,14 +3189,14 @@ pub fn install_tab_drag_monitor() {
                     if !drag.active && ((p.x - drag.start.x).powi(2) + (p.y - drag.start.y).powi(2)).sqrt() > 6.0 {
                         drag.active = true;
                     }
-                    Some((drag.active, drag.title.clone()))
+                    Some((drag.active, drag.title.clone(), drag.tab_id.clone()))
                 });
                 match state {
-                    Some((true, title)) => {
-                        with_controller(|c| c.update_tab_drag(&title, p));
+                    Some((true, title, id)) => {
+                        with_controller(|c| c.update_tab_drag(&id, &title, p));
                         std::ptr::null_mut()
                     }
-                    Some((false, _)) => std::ptr::null_mut(),
+                    Some((false, _, _)) => std::ptr::null_mut(),
                     None => ev.as_ptr(),
                 }
             }
@@ -3016,7 +3247,7 @@ impl BrowserController {
         }
     }
 
-    fn update_tab_drag(&mut self, title: &str, p: CGPoint) {
+    fn update_tab_drag(&mut self, tab_id: &str, title: &str, p: CGPoint) {
         let Some(root) = self.window.contentView() else { return };
         let mtm = self.mtm;
         // Floating ghost of the tab under the cursor
@@ -3038,7 +3269,15 @@ impl BrowserController {
             anim::pop_in(&v, 0.9, 0.18);
             v
         });
+        let ghost = ghost.clone();
         ghost.setFrame(CGRect::new(CGPoint::new(p.x - 100.0, p.y - 16.0), CGSize::new(200.0, 32.0)));
+        // Over another tab: split with that tab instead of the page drop zone
+        if self.update_tab_drop_target(tab_id, p) {
+            if let Some(z) = self.drag_zone.take() {
+                z.removeFromSuperview();
+            }
+            return;
+        }
         // Drop zone: right half of the page card
         let wf = self.web_viewport.frame();
         let over_page = p.x >= wf.origin.x && p.x <= wf.origin.x + wf.size.width && p.y >= wf.origin.y && p.y <= wf.origin.y + wf.size.height;
@@ -3055,7 +3294,7 @@ impl BrowserController {
             label.setAlignment(objc2_app_kit::NSTextAlignment::Center);
             label.setFrame(CGRect::new(CGPoint::new(0.0, half.size.height / 2.0 - 10.0), CGSize::new(half.size.width, 20.0)));
             zone.addSubview(&label);
-            root.addSubview_positioned_relativeTo(&zone, objc2_app_kit::NSWindowOrderingMode::Below, Some(ghost));
+            root.addSubview_positioned_relativeTo(&zone, objc2_app_kit::NSWindowOrderingMode::Below, Some(&ghost));
             anim::pop_in(&zone, 0.97, 0.2);
             self.drag_zone = Some(zone);
         } else if !over_page {
@@ -3066,6 +3305,18 @@ impl BrowserController {
     }
 
     fn finish_tab_drag(&mut self, tab_id: &str, p: CGPoint) {
+        if self.drag_tab_target.is_some() {
+            if let Some(z) = self.drag_zone.take() {
+                z.removeFromSuperview();
+            }
+            if let Some(g) = self.drag_ghost.take() {
+                // The ghost shrinks into the tab it was dropped on
+                let keep = g.clone();
+                anim::fade_out(&g, 0.16, move || keep.removeFromSuperview());
+            }
+            self.finish_tab_drop_target(tab_id);
+            return;
+        }
         let dropped = self.drag_zone.is_some();
         if let Some(z) = self.drag_zone.take() {
             z.removeFromSuperview();

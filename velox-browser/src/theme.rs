@@ -111,6 +111,9 @@ pub fn apply_window_appearance(window: &NSWindow, is_dark: bool) {
     };
     if let Some(app) = NSAppearance::appearanceNamed(name) {
         window.setAppearance(Some(&app));
+        // Menus, popovers and the colour panel follow Velox's theme rather than macOS's
+        let mtm = MainThreadMarker::from(window);
+        objc2_app_kit::NSApplication::sharedApplication(mtm).setAppearance(Some(&app));
     }
 }
 
@@ -180,17 +183,11 @@ pub fn gradient_fill(view: &NSView, from: &NSColor, to: &NSColor, corner_radius:
     layer.setMasksToBounds(true);
     let grad = objc2_quartz_core::CAGradientLayer::new();
     grad.setFrame(view.bounds());
-    unsafe {
-        let c1: *mut objc2::runtime::AnyObject = msg_send![from, CGColor];
-        let c2: *mut objc2::runtime::AnyObject = msg_send![to, CGColor];
-        let ptrs = [c1, c2];
-        let arr: *mut objc2::runtime::AnyObject = msg_send![
-            objc2::class!(NSArray),
-            arrayWithObjects: ptrs.as_ptr(),
-            count: 2usize
-        ];
-        let _: () = msg_send![&*grad, setColors: arr];
-    }
+    let colors = [from.CGColor(),to.CGColor()];
+    let objects: Vec<&objc2::runtime::AnyObject> = colors.iter().map(|color|unsafe {
+        &*std::ptr::from_ref(&**color).cast::<objc2::runtime::AnyObject>()
+    }).collect();
+    unsafe { grad.setColors(Some(&objc2_foundation::NSArray::from_slice(&objects))) };
     grad.setStartPoint(objc2_core_foundation::CGPoint::new(0.0, 0.5));
     grad.setEndPoint(objc2_core_foundation::CGPoint::new(1.0, 0.5));
     layer.addSublayer(&grad);
@@ -206,23 +203,10 @@ pub fn style_view_layer(
     if let Some(layer) = view.layer() {
         layer.setCornerRadius(corner_radius);
         layer.setMasksToBounds(true);
-        if let Some(c) = bg {
-            unsafe {
-                let cg: *mut objc2::runtime::AnyObject = msg_send![c, CGColor];
-                let _: () = msg_send![&*layer, setBackgroundColor: cg];
-            }
-        } else {
-            unsafe {
-                let nil: *mut objc2::runtime::AnyObject = std::ptr::null_mut();
-                let _: () = msg_send![&*layer, setBackgroundColor: nil];
-            }
-        }
+        layer.setBackgroundColor(bg.map(|color|color.CGColor()).as_deref());
         if let Some((bc, bw)) = border {
             layer.setBorderWidth(bw);
-            unsafe {
-                let cg: *mut objc2::runtime::AnyObject = msg_send![bc, CGColor];
-                let _: () = msg_send![&*layer, setBorderColor: cg];
-            }
+            layer.setBorderColor(Some(&bc.CGColor()));
         } else {
             layer.setBorderWidth(0.0);
         }

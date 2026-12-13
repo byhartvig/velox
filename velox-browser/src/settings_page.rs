@@ -15,7 +15,7 @@ use velox_core::config::{PrivateSearchEngine, VeloxConfig};
 pub const SETTINGS_URL: &str = "velox://settings";
 
 pub fn is_settings_url(url: &str) -> bool {
-    url.starts_with("velox://settings")
+    url::Url::parse(url).is_ok_and(|u|u.scheme()=="velox" && u.host_str()==Some("settings"))
 }
 
 pub const LATER_URL: &str = "velox://later";
@@ -25,13 +25,16 @@ pub const START_URL: &str = "velox://start";
 fn pages_html(host: &str) -> String {
     let body = if host == "later" { include_str!("../assets/later.html") } else { include_str!("../assets/start.html") };
     include_str!("../assets/pages_base.html")
-        .replace("__TITLE__", if host == "later" { "Read later" } else { "Start" })
+        .replace("__TITLE__", if host == "later" { "Library" } else { "Start" })
         .replace("__BODY__", body)
         .replace("__ICONS__", include_str!("../assets/settings_icons.json"))
 }
 
 fn page_html() -> String {
-    include_str!("../assets/settings.html").replace("__ICONS__", include_str!("../assets/settings_icons.json"))
+    include_str!("../assets/settings.html")
+        .replace("__ICONS__", include_str!("../assets/settings_icons.json"))
+        .replace("__PROVIDERS__",include_str!("../assets/providers.js"))
+        .replace("__APP_ICON__", &include_str!("../assets/app_icon.svg").replace('`', ""))
 }
 
 define_class!(
@@ -133,13 +136,40 @@ pub fn state(cfg: &VeloxConfig, clis: &[DiscoveredAiCli], dark: bool) -> Value {
 
     json!({
         "config": serde_json::to_value(cfg).unwrap_or(Value::Null),
-        "meta": { "engines": engines, "accents": accents, "clis": clis, "styles": styles, "dark": dark },
+        "meta": {
+            "brands":{
+                "openai":include_str!("../assets/brands/openai.svg"),
+                "anthropic":include_str!("../assets/brands/claude.svg"),
+                "google":include_str!("../assets/brands/gemini.svg"),
+                "xai":include_str!("../assets/brands/xai.svg"),
+                "openrouter":include_str!("../assets/brands/openrouter.svg"),
+                "mistral":include_str!("../assets/brands/mistralai.svg"),
+                "deepseek":include_str!("../assets/brands/deepseek.svg"),
+                "perplexity":include_str!("../assets/brands/perplexity.svg"),
+                "groq":include_str!("../assets/brands/groq.svg"),
+                "azure":include_str!("../assets/brands/microsoftazure.svg"),
+                "local":include_str!("../assets/brands/ollama.svg"),
+                "lmstudio":include_str!("../assets/brands/lmstudio.svg")
+            },
+            "providers": velox_core::providers::catalog(),
+            "engines": engines,
+            "accents": accents,
+            "clis": clis,
+            "styles": styles,
+            "dark": dark,
+            "version": env!("CARGO_PKG_VERSION"),
+            "config_path": velox_core::config_path().to_string_lossy(),
+            "space_icons": cfg.spaces.iter().filter(|s| s.icon_custom)
+                .filter_map(|s| crate::icons::body(&s.icon).map(|b| (s.icon.clone(), Value::String(b.to_string()))))
+                .collect::<serde_json::Map<String, Value>>(),
+        },
     })
 }
 
 /// Sets `value` at a JSON pointer inside the config, creating object keys as needed.
 /// Returns the new config if it still deserializes.
 pub fn apply_set(cfg: &VeloxConfig, pointer: &str, value: Value) -> Option<VeloxConfig> {
+    if !pointer.starts_with('/') || pointer=="/ai" || pointer.starts_with("/ai/providers") || pointer.starts_with("/ai/custom_clis") { return None; }
     let mut root = serde_json::to_value(cfg).ok()?;
     let keys: Vec<String> = pointer.split('/').skip(1).map(|k| k.replace("~1", "/").replace("~0", "~")).collect();
     if keys.is_empty() || keys.iter().any(|k| k.starts_with("__")) {
@@ -163,4 +193,34 @@ pub fn apply_set(cfg: &VeloxConfig, pointer: &str, value: Value) -> Option<Velox
         _ => return None,
     }
     serde_json::from_value(root).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_has_no_unfilled_placeholders() {
+        let html = page_html();
+        assert!(!html.contains("__ICONS__") && !html.contains("__APP_ICON__"));
+        assert!(html.contains("<svg"), "app icon is inlined for the About page");
+    }
+
+    #[test]
+    fn settings_paths_used_by_the_page_still_apply() {
+        let cfg = VeloxConfig::default();
+        let set = |p: &str, v: Value| apply_set(&cfg, p, v).unwrap_or_else(|| panic!("{p} rejected"));
+        assert_eq!(set("/memory/budget_gib", json!(16)).memory.budget_gib, 16);
+        assert!((set("/appearance/glass_opacity", json!(0.86)).appearance.glass_opacity - 0.86).abs() < 1e-9);
+        assert!(!set("/appearance/show_tab_groups", json!(false)).appearance.show_tab_groups);
+        assert_eq!(set("/spaces/0/color", json!("#22C55E")).spaces[0].color, "#22C55E");
+        assert!(apply_set(&cfg, "/__proto__/x", json!(1)).is_none());
+    }
+
+    #[test]
+    fn state_carries_about_metadata() {
+        let s = state(&VeloxConfig::default(), &[], true);
+        assert!(s["meta"]["version"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(s["meta"]["config_path"].as_str().is_some_and(|p| p.ends_with("config.toml")));
+    }
 }

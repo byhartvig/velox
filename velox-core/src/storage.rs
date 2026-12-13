@@ -98,6 +98,12 @@ pub struct T3Pin {
     pub environment_id: String,
     pub thread_id: String,
     pub url: String,
+    /// Thread title when it was pinned (empty for older pins).
+    pub title: String,
+    /// Lucide icon name for the dock (empty = default for this pin).
+    pub icon: String,
+    /// Hex color for the dock (empty = default for this pin).
+    pub color: String,
 }
 
 impl T3Pin {
@@ -110,6 +116,9 @@ impl T3Pin {
             short
         }
 
+        if !self.title.trim().is_empty() {
+            return shorten(self.title.trim(), 60);
+        }
         format!("T3 · {} · {}", shorten(&self.thread_id, 16), shorten(&self.environment_id, 8))
     }
 }
@@ -196,6 +205,23 @@ impl BrowserStorage {
                     UNIQUE(space_id, environment_id, thread_id)
                 );
 
+                CREATE TABLE IF NOT EXISTS t3_agent_bindings (
+                    origin TEXT NOT NULL,
+                    environment_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    space_id TEXT NOT NULL,
+                    PRIMARY KEY(origin, environment_id, thread_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS t3_agent_events (
+                    origin TEXT NOT NULL,
+                    environment_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    seen INTEGER NOT NULL,
+                    PRIMARY KEY(origin, environment_id, thread_id, event_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS t3_web_stores (
                     origin TEXT NOT NULL,
                     environment_id TEXT NOT NULL,
@@ -246,10 +272,14 @@ impl BrowserStorage {
         );
         // Migrate databases created before group colors/icons existed.
         for col in [
+            "ALTER TABLE favorites ADD COLUMN folder TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE tab_groups ADD COLUMN color TEXT NOT NULL DEFAULT '#3B82F6'",
             "ALTER TABLE tab_groups ADD COLUMN icon TEXT NOT NULL DEFAULT 'folder'",
             "ALTER TABLE session_tabs ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE session_tabs ADD COLUMN space_id TEXT NOT NULL DEFAULT 'default'",
+            "ALTER TABLE t3_thread_pins ADD COLUMN title TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE t3_thread_pins ADD COLUMN icon TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE t3_thread_pins ADD COLUMN color TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = self.conn.execute(col, []);
         }
@@ -339,6 +369,42 @@ impl BrowserStorage {
         transaction.commit().map_err(|e| e.to_string())
     }
 
+    pub fn t3_agent_binding(&self, origin: &str, env: &str, thread: &str) -> Option<String> {
+        self.conn.query_row(
+            "SELECT space_id FROM t3_agent_bindings WHERE origin=?1 AND environment_id=?2 AND thread_id=?3",
+            params![origin, env, thread], |row| row.get(0),
+        ).ok()
+    }
+
+    pub fn bind_t3_agent(&self, origin: &str, env: &str, thread: &str, space: &str) -> Result<(), String> {
+        self.conn.execute(
+            "INSERT INTO t3_agent_bindings VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(origin, environment_id, thread_id) DO UPDATE SET space_id=excluded.space_id",
+            params![origin, env, thread, space],
+        ).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    pub fn t3_agent_event(&self, origin: &str, env: &str, thread: &str, event: &str, seen: bool)
+        -> Result<(bool, bool), String>
+    {
+        let args = params![origin, env, thread, event, seen];
+        let inserted = self.conn.execute(
+            "INSERT OR IGNORE INTO t3_agent_events VALUES (?1, ?2, ?3, ?4, ?5)", args,
+        ).map_err(|error| error.to_string())? > 0;
+        let seen: bool = self.conn.query_row(
+            "SELECT seen FROM t3_agent_events WHERE origin=?1 AND environment_id=?2 AND thread_id=?3 AND event_id=?4",
+            params![origin, env, thread, event], |row| row.get(0),
+        ).map_err(|error| error.to_string())?;
+        Ok((inserted, !seen))
+    }
+
+    pub fn read_t3_agent_event(&self, origin: &str, env: &str, thread: &str, event: &str) {
+        let _ = self.conn.execute(
+            "UPDATE t3_agent_events SET seen=1 WHERE origin=?1 AND environment_id=?2 AND thread_id=?3 AND event_id=?4",
+            params![origin, env, thread, event],
+        );
+    }
+
     pub fn t3_link(&self, raw: &str) -> Result<ThreadLink, String> {
         let mut stmt = self.conn.prepare("SELECT origin FROM t3_loopback_origins")
             .map_err(|e| e.to_string())?;
@@ -362,14 +428,37 @@ impl BrowserStorage {
 
     pub fn t3_pins(&self, space: &str) -> Result<Vec<T3Pin>, String> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, environment_id, thread_id, url FROM t3_thread_pins WHERE space_id = ?1 ORDER BY id"
+            "SELECT id, environment_id, thread_id, url, title, icon, color FROM t3_thread_pins WHERE space_id = ?1 ORDER BY id"
         ).map_err(|e| e.to_string())?;
         stmt.query_map([space], |row| Ok(T3Pin {
             id: row.get(0)?,
             environment_id: row.get(1)?,
             thread_id: row.get(2)?,
             url: row.get(3)?,
+            title: row.get(4)?,
+            icon: row.get(5)?,
+            color: row.get(6)?,
         })).and_then(|rows| rows.collect()).map_err(|e| e.to_string())
+    }
+
+    /// Remembers a readable name for a pinned thread.
+    pub fn set_t3_pin_title(&self, space: &str, raw: &str, title: &str) -> Result<(), String> {
+        let link = self.t3_link(raw)?;
+        let title: String = title.chars().filter(|c| !c.is_control()).take(200).collect();
+        self.conn.execute(
+            "UPDATE t3_thread_pins SET title = ?1 WHERE space_id = ?2 AND environment_id = ?3 AND thread_id = ?4",
+            params![title.trim(), space, link.environment_id, link.thread_id],
+        ).map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    pub fn set_t3_pin_style(&self, space: &str, id: i64, icon: Option<&str>, color: Option<&str>) -> Result<(), String> {
+        if let Some(icon) = icon {
+            self.conn.execute("UPDATE t3_thread_pins SET icon = ?1 WHERE space_id = ?2 AND id = ?3", params![icon, space, id]).map_err(|e| e.to_string())?;
+        }
+        if let Some(color) = color {
+            self.conn.execute("UPDATE t3_thread_pins SET color = ?1 WHERE space_id = ?2 AND id = ?3", params![color, space, id]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn unpin_t3_thread(&self, space: &str, id: i64) -> Result<bool, String> {
@@ -515,6 +604,17 @@ impl BrowserStorage {
     }
 
     /// (url, title), newest first
+    pub fn favorite_folders(&self) -> std::collections::BTreeMap<String,String> {
+        let Ok(mut stmt) = self.conn.prepare("SELECT url, folder FROM favorites WHERE folder != ''") else { return Default::default() };
+        stmt.query_map([], |r|Ok((r.get(0)?,r.get(1)?))).map(|rows|rows.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn move_favorite(&self, url:&str, folder:&str) -> Result<(),String> {
+        let name:String=folder.trim().chars().filter(|c|!c.is_control()).take(64).collect();
+        self.conn.execute("UPDATE favorites SET folder=?1 WHERE url=?2",params![name,url]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+
     pub fn list_favorites(&self) -> Vec<(String, String)> {
         let Ok(mut stmt) = self.conn.prepare("SELECT url, title FROM favorites ORDER BY created_at DESC") else {
             return Vec::new();
@@ -740,6 +840,10 @@ impl BrowserStorage {
         Ok(out)
     }
 
+    pub fn update_scroll(&self, id: &str, url: &str, y: f64) {
+        let _ = self.conn.execute("UPDATE session_tabs SET scroll_y=?1 WHERE id=?2 AND url=?3 AND space_id!='private'", rusqlite::params![y,id,url]);
+    }
+
     pub fn save_session_tabs(&self, tabs: &[PersistedTab]) -> Result<(), String> {
         let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM session_tabs", [])
@@ -809,6 +913,26 @@ fn row_to_history(r: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_events_and_bindings_are_scoped_to_the_paired_environment() {
+        let store = BrowserStorage::open_in_memory().unwrap();
+        let a = "http://127.0.0.1:3773";
+        let b = "http://127.0.0.1:3774";
+        store.bind_t3_agent(a, "env", "thread", "work").unwrap();
+        assert_eq!(store.t3_agent_binding(a, "env", "thread").as_deref(), Some("work"));
+        assert_eq!(store.t3_agent_binding(b, "env", "thread"), None);
+        assert_eq!(store.t3_agent_binding(a, "new-env", "thread"), None);
+
+        let observe = |origin, event| store.t3_agent_event(origin, "env", "thread", event, false).unwrap();
+        assert_eq!(observe(a, "request:1"), (true, true));
+        assert_eq!(observe(a, "request:1"), (false, true));
+        store.read_t3_agent_event(a, "env", "thread", "request:1");
+        assert_eq!(observe(a, "request:1"), (false, false));
+        assert_eq!(observe(b, "request:1"), (true, true));
+        assert_eq!(observe(a, "run:2"), (true, true));
+        assert_eq!(observe(a, "request:1"), (false, false));
+    }
 
     #[test]
     fn t3_launcher_prefers_saved_origin_then_trusted_origin_then_local_default() {
@@ -919,6 +1043,18 @@ mod tests {
         assert_eq!(s.later_unread_count(), 0);
         s.later_remove(id);
         assert!(s.later_list().is_empty());
+    }
+
+    #[test]
+    fn favorites_keep_folders_on_title_updates_and_remove_them_on_delete() {
+        let s=BrowserStorage::open_in_memory().unwrap();
+        let url="https://example.test";
+        s.add_favorite(url,"First").unwrap();
+        s.move_favorite(url," Work ").unwrap();
+        s.add_favorite(url,"Updated").unwrap();
+        assert_eq!(s.favorite_folders()[url],"Work");
+        s.remove_favorite(url).unwrap();
+        assert!(s.favorite_folders().is_empty());
     }
 
     #[test]

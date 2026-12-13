@@ -62,6 +62,7 @@ pub struct AiDrawerView {
     pub context_on: bool,
     /// Ask across every tab in the space instead of just the current page
     pub all_tabs: bool,
+    loaded: bool,
     ready: bool,
     pending_js: Vec<String>,
     /// Finished turns of the current conversation.
@@ -91,9 +92,6 @@ impl AiDrawerView {
         mtm: MainThreadMarker,
         height: CGFloat,
         palette: &ThemePalette,
-        target: &objc2::runtime::AnyObject,
-        clis: Vec<DiscoveredAiCli>,
-        preferred_cli: &str,
         include_page_text: bool,
     ) -> Self {
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(AI_DRAWER_WIDTH, height));
@@ -113,37 +111,17 @@ impl AiDrawerView {
         };
         root.addSubview(&web);
 
-        let model_menu = NSMenu::new(mtm);
-        for (i, c) in clis.iter().enumerate() {
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mtm),
-                    &NSString::from_str(&c.name),
-                    Some(sel!(onAiPickCli:)),
-                    &NSString::from_str(""),
-                )
-            };
-            item.setTag(i as isize);
-            unsafe { item.setTarget(Some(target)) };
-            model_menu.addItem(&item);
-        }
-
-        let cli_idx = clis.iter().position(|c| c.id == preferred_cli).unwrap_or(0);
-        let html = include_str!("../assets/chat.html").replace("__ICONS__", include_str!("../assets/chat_icons.json"));
-        unsafe {
-            let _ = web.loadHTMLString_baseURL(&NSString::from_str(&html), None);
-        }
-
         let mut view = Self {
             root,
             web,
-            model_menu,
+            model_menu: NSMenu::new(mtm),
             _handler: handler,
-            cli_idx: Cell::new(cli_idx),
-            discovered_clis: clis,
+            cli_idx: Cell::new(0),
+            discovered_clis: Vec::new(),
             last_extracted_css: None,
             context_on: include_page_text,
             all_tabs: false,
+            loaded: false,
             ready: false,
             pending_js: Vec::new(),
             history: Vec::new(),
@@ -155,6 +133,47 @@ impl AiDrawerView {
         view.apply_theme(palette);
         view.sync_header();
         view
+    }
+
+    pub fn set_models(
+        &mut self,
+        mtm: MainThreadMarker,
+        target: &objc2::runtime::AnyObject,
+        clis: Vec<DiscoveredAiCli>,
+        preferred_cli: &str,
+    ) {
+        self.model_menu.removeAllItems();
+        for (i, cli) in clis.iter().enumerate() {
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(
+                    NSMenuItem::alloc(mtm),
+                    &NSString::from_str(&cli.name),
+                    Some(sel!(onAiPickCli:)),
+                    &NSString::from_str(""),
+                )
+            };
+            item.setTag(i as isize);
+            unsafe { item.setTarget(Some(target)) };
+            self.model_menu.addItem(&item);
+        }
+        let selected = self.discovered_clis.get(self.cli_idx.get()).map(|cli| cli.id.as_str());
+        let index = selected.and_then(|id| clis.iter().position(|cli| cli.id == id))
+            .or_else(|| clis.iter().position(|cli| cli.id == preferred_cli))
+            .unwrap_or(0);
+        self.cli_idx.set(index);
+        self.discovered_clis = clis;
+        self.sync_header();
+    }
+
+    fn load_html(&mut self) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let html = include_str!("../assets/chat.html").replace("__ICONS__", include_str!("../assets/chat_icons.json"));
+        unsafe {
+            let _ = self.web.loadHTMLString_baseURL(&NSString::from_str(&html), None);
+        }
     }
 
     fn eval(&mut self, js: String) {
@@ -232,6 +251,7 @@ impl AiDrawerView {
     }
 
     pub fn focus(&mut self) {
+        self.load_html();
         if let Some(win) = self.web.window() {
             win.makeFirstResponder(Some(&self.web));
         }

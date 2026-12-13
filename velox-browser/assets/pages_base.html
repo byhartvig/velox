@@ -3,36 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <title>__TITLE__</title>
 <style>
 :root {
-  --bg: #FFFFFF; --fg: #111113; --fg2: #63636B; --fg3: #8E8E96; --muted: rgba(0,0,0,.04); --muted2: rgba(0,0,0,.07);
-  --card: #FFFFFF; --line: rgba(0,0,0,.06); --accent: #0066FF; --accent-soft: rgba(0,102,255,.1);
-  --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 24px rgba(0,0,0,.06);
+  --bg: #111113; --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A; --muted: rgba(255,255,255,.05); --muted2: rgba(255,255,255,.09);
+  --card: #17171A; --line: rgba(255,255,255,.07); --accent: #3B87FF; --accent-soft: rgba(59,135,255,.16); --accent-mid: rgba(59,135,255,.42);
+  --shadow: 0 24px 64px rgba(0,0,0,.46), 0 4px 12px rgba(0,0,0,.22);
+  --ease: cubic-bezier(.2,.8,.2,1);
 }
-:root[data-dark] {
-  --bg: #0F0F11; --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A; --muted: rgba(255,255,255,.05); --muted2: rgba(255,255,255,.09);
-  --card: #17171A; --line: rgba(255,255,255,.07); --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 28px rgba(0,0,0,.35);
+:root[data-light] {
+  --bg: #FFFFFF; --fg: #111113; --fg2: #5F5F67; --fg3: #8E8E96; --muted: rgba(0,0,0,.04); --muted2: rgba(0,0,0,.075);
+  --card: #FFFFFF; --line: rgba(0,0,0,.07); --accent: #3B87FF; --accent-soft: rgba(59,135,255,.11); --accent-mid: rgba(59,135,255,.36);
+  --shadow: 0 12px 32px rgba(0,0,0,.08), 0 2px 6px rgba(0,0,0,.04);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-button { all: unset; cursor: pointer; box-sizing: border-box; }
+button { all: unset; cursor: default; box-sizing: border-box; }
 input { font: inherit; color: inherit; }
-svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 a { color: inherit; text-decoration: none; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input:focus-visible { outline: none; }
 .wrap { max-width: 760px; margin: 0 auto; padding: 72px 28px 96px; }
 h1 { font-size: 26px; font-weight: 650; letter-spacing: -.02em; margin: 0; }
 .sub { color: var(--fg3); margin: 4px 0 0; font-size: 14px; }
 h2 { font-size: 13px; font-weight: 600; color: var(--fg3); margin: 0 0 12px; letter-spacing: 0; }
-.section { margin-top: 44px; animation: rise .45s cubic-bezier(.3,.7,.3,1) both; }
-.section:nth-of-type(2) { animation-delay: .05s; } .section:nth-of-type(3) { animation-delay: .1s; } .section:nth-of-type(4) { animation-delay: .15s; }
-@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-.ibtn { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg3); transition: background .12s, color .12s; }
+.section { margin-top: 44px; animation: rise .24s var(--ease) both; }
+.section:nth-of-type(2) { animation-delay: .04s; } .section:nth-of-type(3) { animation-delay: .08s; } .section:nth-of-type(4) { animation-delay: .12s; }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.ibtn { width: 30px; height: 30px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg3); transition: background .15s var(--ease), color .15s var(--ease); }
 .ibtn:hover { background: var(--muted2); color: var(--fg); }
 .ibtn svg { width: 15px; height: 15px; }
 .none { color: var(--fg3); padding: 18px 0; }
 .link { color: var(--accent); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
 .link svg { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+/* Velox-wide icon rules: Lucide glyphs in one size (17 px box ≈ 13 px glyph),
+   pointer cursor on anything clickable, icons turn white on hover. */
+svg:not([width="0"]):not(.st) { width: 17px !important; height: 17px !important; }
+button:not(:disabled), [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="radio"],
+a[href], select, summary, label.ctx-item, .row[data-id], .rrow, .nrow:not(.head), .file, .ws, .agent, .repo { cursor: pointer; }
+:root:not([data-light]) button:hover:not(:disabled) svg:not(.st),
+:root:not([data-light]) [role="option"]:hover svg, :root:not([data-light]) [role="menuitem"]:hover svg { color: #fff !important; }
+:root[data-light] button:hover:not(:disabled) svg:not(.st) { color: var(--fg) !important; }
 </style>
 </head>
 <body>
@@ -46,7 +62,15 @@ const h = (tag, props = {}, ...kids) => { const el = document.createElement(tag)
   for (const k in props) { if (k === 'class') el.className = props[k]; else if (k.startsWith('on')) el[k] = props[k]; else if (k === 'style') el.style.cssText = props[k]; else el.setAttribute(k, props[k]); }
   for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : String(c)); return el; };
 const ago = t => { const s = Date.now() / 1000 - t; if (s < 90) return 'just now'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; const d = Math.round(s / 86400); return d === 1 ? 'yesterday' : d + ' days ago'; };
-const theme = st => { document.documentElement.toggleAttribute('data-dark', !!st.dark); if (st.accent) { document.documentElement.style.setProperty('--accent', st.accent); document.documentElement.style.setProperty('--accent-soft', st.accent + (st.dark ? '33' : '1A')); } };
+const theme = st => {
+  document.documentElement.toggleAttribute('data-dark', !!st.dark);
+  document.documentElement.toggleAttribute('data-light', !st.dark);
+  if (st.accent) {
+    document.documentElement.style.setProperty('--accent', st.accent);
+    document.documentElement.style.setProperty('--accent-soft', st.accent + (st.dark ? '29' : '1A'));
+    document.documentElement.style.setProperty('--accent-mid', st.accent + (st.dark ? '6B' : '5C'));
+  }
+};
 document.querySelectorAll('[data-i]').forEach(el => el.prepend(icon(el.dataset.i)));
 window.veloxPage = { load: st => { theme(st); render(st); } };
 post({ kind: 'page-ready' });

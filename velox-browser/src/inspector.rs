@@ -46,6 +46,10 @@ pub enum Message {
         width: Option<f64>,
         height: Option<f64>,
     },
+    Handoff {
+        doc: String,
+        sections: Vec<(String, String)>,
+    },
     CopyToT3 {
         #[serde(rename = "pinId")]
         pin_id: String,
@@ -194,6 +198,17 @@ impl Capture {
             .react_component
             .filter(|name| valid_identifier(name, 100));
         Some(capture)
+    }
+
+    pub fn crop_rect(&self, size:objc2_core_foundation::CGSize, zoom:f64) -> Option<objc2_core_foundation::CGRect> {
+        use objc2_core_foundation::{CGRect,CGPoint,CGSize};
+        if self.in_frame || zoom<=0. {return None;}
+        let b=&self.bounds;
+        let x=(b.x*zoom).max(0.);
+        let y=(b.y*zoom).max(0.);
+        let w=((b.x+b.width)*zoom).min(size.width)-x;
+        let h=((b.y+b.height)*zoom).min(size.height)-y;
+        (w>0. && h>0.).then(||CGRect::new(CGPoint::new(x,y),CGSize::new(w,h)))
     }
 
     pub fn handoff(&self) -> String {

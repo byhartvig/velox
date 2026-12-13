@@ -1,0 +1,997 @@
+<!doctype html>
+<html lang="en" data-boot>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Workspaces</title>
+<!--
+  Workspace switcher (dropdown under the top-bar pill / centered ⌘K palette),
+  Agents dropdown, and New workspace modal.
+  Transparent overlay over the whole window; clicks outside the card close it.
+  No external resources; repo names and paths are written with textContent.
+-->
+<style>
+:root {
+  --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A; --fg4: #52525B;
+  --muted: rgba(255,255,255,.05); --muted2: rgba(255,255,255,.09); --line: rgba(255,255,255,.07);
+  --field: rgba(255,255,255,.055);
+  --accent: #3B87FF; --accent-soft: rgba(59,135,255,.16); --accent-mid: rgba(59,135,255,.42);
+  --on-primary: #111113; --warn: #FBBF24; --risk: #FB923C; --risk-soft: rgba(251,146,60,.14);
+  --card: rgba(22,22,26,.84);
+  --shadow: 0 24px 64px rgba(0,0,0,.56), 0 4px 14px rgba(0,0,0,.28), 0 0 0 1px rgba(255,255,255,.07);
+  --scrim: rgba(0,0,0,.44);
+  --r-card: 14px; --r-modal: 16px; --r-ctl: 8px;
+  --font: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --ease: cubic-bezier(.2,.8,.2,1);
+}
+:root[data-light] {
+  --fg: #111113; --fg2: #5F5F67; --fg3: #8E8E96; --fg4: #B4B4BB;
+  --muted: rgba(0,0,0,.04); --muted2: rgba(0,0,0,.075); --line: rgba(0,0,0,.07);
+  --field: rgba(0,0,0,.045);
+  --accent: #3B87FF; --accent-soft: rgba(59,135,255,.11); --accent-mid: rgba(59,135,255,.36);
+  --on-primary: #FFFFFF; --warn: #B45309; --risk: #C2410C; --risk-soft: rgba(194,65,12,.10);
+  --card: rgba(255,255,255,.86);
+  --shadow: 0 24px 64px rgba(0,0,0,.16), 0 4px 12px rgba(0,0,0,.06), 0 0 0 1px rgba(0,0,0,.06);
+  --scrim: rgba(15,15,18,.20);
+}
+:root[data-boot] *, :root[data-boot] *::before, :root[data-boot] *::after { transition: none !important; animation: none !important; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: transparent; color: var(--fg); overflow: hidden;
+  font: 13px/1.45 var(--font); -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+[hidden] { display: none !important; }
+.num { font-variant-numeric: tabular-nums; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+button { all: unset; box-sizing: border-box; cursor: default; display: inline-flex; align-items: center; gap: 8px; border-radius: var(--r-ctl); color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease), opacity .15s var(--ease); }
+button:disabled { opacity: .38; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input { font: inherit; color: var(--fg); border: 0; outline: 0; background: transparent; -webkit-user-select: text; user-select: text; min-width: 0; }
+input:focus-visible { outline: none; }
+input::placeholder { color: var(--fg3); }
+
+.card { position: fixed; background: var(--card); border-radius: var(--r-card); box-shadow: var(--shadow);
+  -webkit-backdrop-filter: blur(40px) saturate(1.7); backdrop-filter: blur(40px) saturate(1.7); }
+
+/* Shared buttons & footer */
+.btn { height: 32px; padding: 0 12px; border-radius: var(--r-ctl); font-size: 13px; font-weight: 500; background: var(--muted2); color: var(--fg); }
+.btn:hover { background: var(--line); }
+.btn.ghost { background: transparent; color: var(--fg2); }
+.btn.ghost:hover { background: var(--muted); color: var(--fg); }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.primary { height: 32px; padding: 0 14px; border-radius: var(--r-ctl); font-size: 13px; font-weight: 550; background: var(--fg); color: var(--on-primary); }
+.primary:hover { opacity: .88; }
+.foot { display: flex; align-items: center; gap: 14px; height: 34px; padding: 0 14px; border-top: 1px solid var(--line); color: var(--fg3); font-size: 11.5px; }
+.foot span { display: inline-flex; align-items: center; gap: 5px; }
+.foot .sp { flex: 1; }
+.foot b { font-weight: 500; color: var(--fg2); font-family: var(--font); font-variant-numeric: tabular-nums; }
+
+/* ---------- Switcher / command menu ---------- */
+#switcher { width: 380px; padding: 0; overflow: hidden; animation: vx-drop .18s var(--ease); transform-origin: top left; display: flex; flex-direction: column; }
+#switcher.palette { width: 580px; border-radius: var(--r-modal); animation: vx-pop .2s var(--ease); transform-origin: top center; }
+@keyframes vx-drop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@keyframes vx-pop { from { opacity: 0; transform: scale(.97); } }
+@keyframes vx-fade { from { opacity: 0; } }
+#palette-scrim { position: fixed; inset: 0; background: rgba(0,0,0,.28); animation: vx-fade .2s var(--ease); }
+:root[data-light] #palette-scrim { background: rgba(15,15,18,.14); }
+.search { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--fg3); }
+#switcher.palette .search { height: 54px; padding: 0 18px; }
+.search svg { width: 16px; height: 16px; }
+.search input { flex: 1; font-size: 14px; height: 100%; }
+#switcher.palette .search input { font-size: 15.5px; }
+.list { max-height: 360px; overflow: auto; padding: 6px; overscroll-behavior: contain; }
+#switcher.palette .list { max-height: 420px; padding: 8px; }
+.list::-webkit-scrollbar, .body::-webkit-scrollbar, .repos::-webkit-scrollbar { width: 0; }
+.section { padding: 8px 10px 4px; font-size: 12px; font-weight: 500; color: var(--fg3); }
+.ws { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: var(--r-ctl); }
+.ws.hl { background: var(--muted2); }
+.tile { width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 650; flex: none; }
+.ws .meta { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; overflow: hidden; }
+.ws .name { color: var(--fg); font-weight: 500; font-size: 13.5px; white-space: nowrap; }
+.ws .sub { color: var(--fg3); font-size: 12.5px; display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; min-width: 0; font-variant-numeric: tabular-nums; }
+.ws .sub svg { width: 12px; height: 12px; align-self: center; }
+.ws .sub span { overflow: hidden; text-overflow: ellipsis; }
+.ws .end { display: flex; align-items: center; gap: 8px; flex: none; color: var(--fg3); font-size: 12px; }
+.ws .check { color: var(--accent); width: 15px; height: 15px; }
+.ws .enter { display: none; color: var(--fg3); font-size: 12px; }
+.ws.hl .enter { display: inline; }
+.ws .del { width: 24px; height: 24px; justify-content: center; display: none; border-radius: 6px; }
+.ws.hl .del, .ws .del:focus-visible { display: inline-flex; }
+.ws .del:hover { background: var(--risk-soft); color: var(--risk); }
+.ws .del svg { width: 13px; height: 13px; }
+.confirm { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--risk); }
+.confirm button { height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; border-radius: 6px; color: var(--fg2); }
+.confirm button:hover { background: var(--muted); color: var(--fg); }
+.confirm .yes { background: var(--risk); color: #fff; }
+.confirm .yes:hover { opacity: .9; background: var(--risk); color: #fff; }
+.action { display: flex; width: 100%; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--fg); font-size: 13.5px; gap: 10px; }
+.action.hl { background: var(--muted2); }
+.action .ico { width: 22px; height: 22px; border-radius: 6px; background: var(--muted2); color: var(--fg2); display: inline-flex; align-items: center; justify-content: center; }
+.action .ico svg { width: 13px; height: 13px; }
+.action .hint { margin-left: auto; color: var(--fg3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.none { padding: 20px 14px; color: var(--fg3); font-size: 13px; text-align: center; }
+
+/* ---------- Agents ---------- */
+#agents { width: 380px; padding: 0; overflow: hidden; animation: vx-drop .18s var(--ease); transform-origin: top right; display: flex; flex-direction: column; }
+#agents:focus-visible { outline: none; }
+#agents .head { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); }
+#agents .head h2 { margin: 0; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+#agents .head .count { color: var(--fg3); font-size: 12px; font-variant-numeric: tabular-nums; }
+#agents .head .sp { flex: 1; }
+.icon-btn { width: 26px; height: 26px; justify-content: center; border-radius: var(--r-ctl); }
+.icon-btn:hover { background: var(--muted2); color: var(--fg); }
+.icon-btn svg { width: 17px; height: 17px; }
+.icon-btn.busy svg { animation: spin .9s linear infinite; }
+.group { padding: 4px 0 2px; }
+.ghead { display: flex; align-items: center; gap: 8px; padding: 6px 10px 4px; font-size: 12px; color: var(--fg2); font-weight: 500; }
+.ghead .tile { width: 18px; height: 18px; border-radius: 5px; font-size: 10.5px; }
+.ghead .here { color: var(--fg3); font-weight: 400; }
+.agent { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 6px 10px; border-radius: var(--r-ctl); }
+.agent.hl { background: var(--muted2); }
+.agent .dot { width: 7px; height: 7px; border-radius: 4px; flex: none; background: var(--fg3); }
+.agent .dot.running { background: var(--accent); box-shadow: 0 0 0 0 var(--accent-soft); animation: pulse 1.6s var(--ease) infinite; }
+.agent .dot.unread, .workspace-dot.needs-you, .workspace-dot.running { background: var(--accent); }
+.workspace-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); }
+.workspace-dot.unknown-stale { opacity: .6; }
+.agent-bind { margin: 0 10px 6px 26px; max-width: calc(100% - 36px); }
+.agent-bind, #destination { padding: 6px 8px; border-radius: var(--r-ctl); border: 1px solid var(--line); background: var(--field); color: var(--fg); font: inherit; }
+#handoff { left: 50%; top: 50%; width: 540px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px);
+  transform: translate(-50%, -50%); display: flex; flex-direction: column; border-radius: var(--r-modal); overflow: hidden; animation: vx-modal .22s var(--ease); }
+#handoff header { display: flex; align-items: center; justify-content: space-between; padding: 16px 22px 4px; }
+#handoff h1 { margin: 0; font-size: 16.5px; font-weight: 600; }
+#handoff footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 22px; border-top: 1px solid var(--line); }
+#destination { width: 100%; }
+#evidence { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+#evidence label { display: flex; align-items: center; gap: 5px; cursor: pointer; color: var(--fg2); }
+#evidence input { accent-color: var(--accent); margin: 0; cursor: pointer; }
+#draft-preview { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 96px; max-height: 220px; overflow: auto; border-radius: var(--r-ctl);
+  border: 1px solid var(--line); background: var(--field); color: var(--fg); font: 12px/1.45 ui-monospace, monospace; }
+#draft-message { margin: 8px 0 0; color: var(--fg3); }
+
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(59,135,255,.5); } 100% { box-shadow: 0 0 0 7px rgba(59,135,255,0); } }
+.agent .meta { flex: 1; min-width: 0; }
+.agent .title { color: var(--fg); font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent .sub { color: var(--fg3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent .go { color: var(--fg3); font-size: 12px; white-space: nowrap; opacity: 0; transition: opacity .12s var(--ease); }
+.agent.hl .go { opacity: 1; }
+.agents-empty { padding: 26px 18px 22px; text-align: center; color: var(--fg3); font-size: 12.5px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.agents-empty strong { color: var(--fg); font-size: 13.5px; font-weight: 600; }
+.agents-empty span { max-width: 260px; line-height: 1.45; }
+.agents-empty .btn { margin-top: 6px; }
+
+/* ---------- Create modal ---------- */
+#scrim { position: fixed; inset: 0; background: var(--scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); animation: vx-fade .2s var(--ease); }
+#create { left: 50%; top: 50%; width: 540px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; animation: vx-modal .22s var(--ease); border-radius: var(--r-modal); overflow: hidden; }
+@keyframes vx-modal { from { opacity: 0; transform: translate(-50%, -48%) scale(.98); } }
+#create header { padding: 20px 22px 6px; }
+#create h1 { margin: 0; font-size: 16.5px; font-weight: 600; letter-spacing: -.012em; }
+#create header p { margin: 3px 0 0; color: var(--fg3); font-size: 13px; }
+.body { padding: 14px 22px 16px; overflow: auto; min-height: 0; }
+.label { font-size: 12.5px; color: var(--fg2); font-weight: 500; margin: 14px 0 6px; display: flex; align-items: center; gap: 8px; }
+.label:first-child { margin-top: 0; }
+.label .sp { flex: 1; }
+.seg { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--field); }
+.seg button { flex: 1; justify-content: center; height: 30px; border-radius: var(--r-ctl); font-size: 13px; font-weight: 500; color: var(--fg2); }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-checked="true"] { background: var(--muted2); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.18), 0 0 0 1px var(--line); }
+:root[data-light] .seg button[aria-checked="true"] { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 0 0 1px var(--line); }
+.field { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--field); color: var(--fg3); transition: box-shadow .15s var(--ease), background .15s var(--ease); }
+.field:focus-within { background: var(--muted2); box-shadow: 0 0 0 1px var(--accent-mid); }
+.field input { flex: 1; font-size: 13.5px; }
+.repos { margin-top: 6px; max-height: 232px; overflow: auto; border-radius: var(--r-ctl); }
+.repo { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: var(--r-ctl); }
+.repo.hl { background: var(--muted2); }
+.repo.sel { background: var(--accent-soft); }
+.repo .ico { color: var(--fg3); width: 15px; height: 15px; }
+.repo .meta { flex: 1; min-width: 0; }
+.repo .slug { color: var(--fg); font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo .slug i { font-style: normal; font-weight: 400; color: var(--fg3); }
+.repo .desc { color: var(--fg3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo .when { color: var(--fg3); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.chip { height: 20px; padding: 0 7px; border-radius: 6px; background: var(--muted2); color: var(--fg2); font-size: 11px; font-weight: 500; display: inline-flex; align-items: center; white-space: nowrap; }
+.chip.accent { background: var(--accent-soft); color: var(--accent); }
+.hint { margin-top: 8px; font-size: 12px; color: var(--fg3); display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.hint code { font: 11.5px var(--mono); color: var(--fg2); }
+.hint.risk { color: var(--risk); }
+.folder { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.folder .meta { flex: 1; min-width: 0; }
+.folder .path { font: 12.5px var(--mono); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.folder .what { font-size: 12px; color: var(--fg3); margin-top: 2px; }
+.empty-src { padding: 14px 16px; border-radius: 12px; background: var(--field); color: var(--fg2); font-size: 12.5px; line-height: 1.5; }
+.colors { display: flex; gap: 8px; flex-wrap: wrap; }
+.colors button { width: 22px; height: 22px; border-radius: 11px; justify-content: center; box-shadow: inset 0 0 0 1px rgba(0,0,0,.14); transition: transform .15s var(--ease); }
+.colors button:hover { transform: scale(1.08); }
+.colors button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px currentColor; }
+.name-row { display: flex; align-items: center; gap: 10px; }
+.name-row .tile { width: 36px; height: 36px; border-radius: var(--r-ctl); font-size: 15px; }
+.name-row .field { flex: 1; }
+#create footer { display: flex; align-items: center; gap: 8px; padding: 12px 22px 16px; border-top: 1px solid var(--line); }
+#create footer .sp { flex: 1; }
+#create footer .note { color: var(--fg3); font-size: 11.5px; display: inline-flex; align-items: center; gap: 5px; }
+#create footer .note b { font-weight: 500; color: var(--fg2); }
+.spin { width: 14px; height: 14px; border-radius: 7px; border: 2px solid var(--muted2); border-top-color: var(--fg2); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+/* ---------- Command-center language (switcher + New workspace) ----------
+   Mirrors the native command center (command_bar.rs) and dialog (dialog.rs):
+   56 pt borderless input on frosted glass, 8 pt list inset, 36 pt rows with a soft neutral
+   highlight, 28 pt sentence-case section headers, action text only on the selected row, a
+   quiet 36 pt footer. Icons/tiles sit on one 20 pt column, text on the next (49 pt). */
+:root { --cc-hl: rgba(255,255,255,.08); --cc-line: rgba(255,255,255,.07); --cc-card: rgba(31,31,35,.80);
+  --cc-shadow: 0 0 0 .5px rgba(255,255,255,.08), 0 14px 36px rgba(0,0,0,.32), 0 2px 8px rgba(0,0,0,.18); }
+:root[data-light] { --cc-hl: rgba(0,0,0,.055); --cc-line: rgba(0,0,0,.06); --cc-card: rgba(255,255,255,.86);
+  --cc-shadow: 0 0 0 .5px rgba(0,0,0,.07), 0 14px 36px rgba(0,0,0,.14), 0 2px 8px rgba(0,0,0,.05); }
+#switcher, #create { background: var(--cc-card); box-shadow: var(--cc-shadow); border-radius: 14px; }
+#switcher.palette { width: 680px; max-width: calc(100vw - 64px); border-radius: 14px; animation: vx-pop .18s cubic-bezier(.2,.9,.25,1.05); }
+#palette-scrim { background: rgba(0,0,0,.18); }
+:root[data-light] #palette-scrim { background: rgba(0,0,0,.05); }
+#switcher .search { height: 48px; gap: 12px; padding: 0 16px 0 20px; border-bottom-color: var(--cc-line); }
+#switcher.palette .search { height: 56px; padding: 0 20px; }
+#switcher .search input { font-size: 15px; letter-spacing: -.005em; }
+#switcher.palette .search input { font-size: 18px; }
+#switcher .list, #switcher.palette .list { padding: 8px; }
+#switcher .section { height: 28px; display: flex; align-items: center; padding: 0 12px; font-size: 11.5px; font-weight: 500; color: var(--fg3); }
+#switcher .ws, #switcher .action { min-height: 36px; height: 36px; padding: 0 12px; gap: 12px; border-radius: 8px; transition: none; }
+#switcher .ws.hl, #switcher .action.hl { background: var(--cc-hl); }
+#switcher .ws .tile { width: 17px; height: 17px; border-radius: 5px; font-size: 9.5px; font-weight: 650; }
+#switcher .ws .name { font-weight: 400; font-size: 13.5px; }
+#switcher .ws .sub { font-size: 12.5px; }
+#switcher .ws .meta { gap: 10px; }
+#switcher .ws .check { color: var(--fg2); }
+#switcher .ws .enter, #switcher .action .hint { font-size: 12px; color: var(--fg3); }
+#switcher .action { font-size: 13.5px; }
+#switcher .action .ico { width: 17px; height: 17px; background: none; color: var(--fg2); }
+#switcher .action.hl .ico { color: var(--fg); }
+#switcher .action .hint { visibility: hidden; }
+#switcher .action.hl .hint { visibility: visible; }
+#switcher .foot { height: 36px; padding: 0 20px; gap: 16px; border-top-color: var(--cc-line); }
+#switcher .foot .ctx { color: var(--fg3); }
+#switcher:not(.palette) .foot .ctx { display: none; }
+#switcher .foot b { margin-right: 1px; }
+
+#scrim { background: rgba(0,0,0,.28); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-light] #scrim { background: rgba(0,0,0,.12); }
+#create { width: 520px; }
+#create header { padding: 20px 20px 4px; }
+#create h1 { font-size: 15px; letter-spacing: -.01em; }
+#create header p { color: var(--fg2); margin-top: 6px; }
+#create .body { padding: 12px 20px 16px; }
+#create .label { font-size: 12px; margin: 16px 0 8px; }
+#create .label:first-child { margin-top: 0; }
+#create .seg { border-radius: 9px; }
+#create .seg button { height: 28px; border-radius: 7px; font-size: 12.5px; }
+#create .field { height: 32px; border-radius: 7px; padding: 0 10px; }
+#create .field input { font-size: 13.5px; }
+#create .repos { margin-top: 8px; }
+#create .repo { min-height: 36px; padding: 6px 10px; gap: 12px; }
+#create .repo .desc { margin-top: 1px; }
+#create #src-github > .label:first-child, #create #src-folder > .label:first-child, #create #src-empty > .label:first-child { margin-top: 20px; }
+#create .label .btn.sm { margin-right: -9px; }
+#create .repo.hl { background: var(--cc-hl); }
+#create .repo.sel { background: var(--cc-hl); box-shadow: inset 0 0 0 1px var(--accent-mid); }
+#create .chip, #create .chip.accent { height: auto; padding: 0; background: none; color: var(--fg3); font-size: 11.5px; font-weight: 400; }
+#create .folder, #create .empty-src { border-radius: 8px; box-shadow: none; }
+#create .name-row .tile { width: 32px; height: 32px; border-radius: 7px; font-size: 14px; }
+#create .colors { gap: 10px; }
+#create .colors button { width: 18px; height: 18px; border-radius: 9px; box-shadow: none; }
+#create .colors button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--cc-card), 0 0 0 3.5px currentColor; }
+#create footer { padding: 12px 20px 20px; border-top: 0; }
+#create footer .btn, #create footer .primary { height: 28px; border-radius: 7px; padding: 0 12px; }
+#create footer .btn.ghost { background: var(--muted2); color: var(--fg2); }
+#create footer .btn.ghost:hover { color: var(--fg); }
+
+/* Velox-wide icon rules: Lucide glyphs in one size (17 px box ≈ 13 px glyph),
+   pointer cursor on anything clickable, icons turn white on hover. */
+svg:not([width="0"]):not(.st) { width: 17px !important; height: 17px !important; }
+button:not(:disabled), [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="radio"],
+a[href], select, summary, label.ctx-item, .row[data-id], .rrow, .nrow:not(.head), .file, .ws, .agent, .repo { cursor: pointer; }
+:root:not([data-light]) button:hover:not(:disabled) svg:not(.st),
+:root:not([data-light]) [role="option"]:hover svg, :root:not([data-light]) [role="menuitem"]:hover svg { color: #fff !important; }
+:root[data-light] button:hover:not(:disabled) svg:not(.st) { color: var(--fg) !important; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="M12 5v14" /></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10 5H3" /><path d="M12 19H3" /><path d="M14 3v4" /><path d="M16 17v4" /><path d="M21 12h-9" /><path d="M21 19h-5" /><path d="M21 5h-7" /><path d="M8 10v4" /><path d="M8 12H3" /></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><path d="M15 6a9 9 0 0 0-9 9V3" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /></symbol>
+  <symbol id="i-repo" viewBox="0 0 24 24"><path d="M18 19a5 5 0 0 1-5-5v8" /><path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" /><circle cx="13" cy="12" r="2" /><circle cx="20" cy="19" r="2" /></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></symbol>
+  <symbol id="i-tabs" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M14 4v4" /><path d="M18 4v4" /><path d="M2 8h20" /></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
+</svg>
+
+<div id="scrim" hidden></div>
+<section class="card" id="agents" hidden role="dialog" aria-label="Agents" tabindex="-1">
+  <div class="head"><h2>Agents</h2><span class="count num" id="agents-count"></span><span class="sp"></span>
+    <button class="icon-btn" id="agents-refresh" type="button" title="Refresh" aria-label="Refresh"><svg><use href="#i-refresh"/></svg></button>
+  </div>
+  <div class="list" id="agents-list" role="listbox" aria-label="Agent inbox"></div>
+  <div class="foot" id="agents-foot"><span><b>↑↓</b> Navigate</span><span><b>↵</b> Open</span><span class="sp"></span><span><b>esc</b> Close</span></div>
+</section>
+<div id="palette-scrim" hidden></div>
+<section class="card" id="switcher" hidden role="dialog" aria-label="Switch workspace">
+  <label class="search"><svg><use href="#i-search"/></svg><input id="q" placeholder="Switch workspace…" spellcheck="false" autocomplete="off"></label>
+  <div class="list" id="list" role="listbox"></div>
+  <div class="foot"><span class="ctx">Workspaces</span><span class="sp"></span><span><b>↑↓</b> Navigate</span><span><b>↵</b> Open</span><span><b>⌘N</b> New</span><span><b>esc</b> Close</span></div>
+</section>
+
+<section class="card" id="handoff" hidden role="dialog" aria-modal="true" aria-labelledby="handoff-title">
+  <header>
+    <h1 id="handoff-title">Send to agent</h1>
+    <button class="icon-btn" id="close-handoff" type="button" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+  </header>
+  <div class="body">
+    <label class="label" for="destination">Destination</label>
+    <select id="destination"></select>
+    <div class="label">Include</div>
+    <div id="evidence" role="group" aria-label="Include"></div>
+    <div class="label">Draft preview</div>
+    <pre id="draft-preview" tabindex="0" aria-label="Draft preview"></pre>
+    <img hidden id="crop-preview" alt="Selected element" style="max-width:100%;max-height:120px;border-radius:8px">
+    <p id="draft-message" role="status"></p>
+  </div>
+  <footer>
+    <button class="btn" id="handoff-crop" type="button" hidden title="Preview the visible pixels before sharing">Add image</button>
+    <button class="btn" id="handoff-copy" type="button">Copy and open</button>
+    <button class="primary" id="handoff-stage" type="button">Open draft</button>
+  </footer>
+</section>
+<section class="card" id="create" hidden role="dialog" aria-modal="true" aria-labelledby="create-title">
+  <header>
+    <h1 id="create-title">New workspace</h1>
+    <p>Its own tabs, logins and T3 threads — built around a project.</p>
+  </header>
+  <div class="body">
+    <div class="label">Start from</div>
+    <div class="seg" id="source" role="radiogroup" aria-label="Start from">
+      <button type="button" role="radio" data-src="github" aria-checked="true">GitHub repo</button>
+      <button type="button" role="radio" data-src="folder" aria-checked="false">Local folder</button>
+      <button type="button" role="radio" data-src="empty" aria-checked="false">Empty</button>
+    </div>
+
+    <div id="src-github">
+      <div class="label">Repository<span class="sp"></span><button class="btn ghost sm" id="reload" type="button" title="Reload your repos"><svg style="width:13px;height:13px"><use href="#i-refresh"/></svg>Reload</button></div>
+      <label class="field"><svg><use href="#i-search"/></svg><input id="repo-q" placeholder="Search your repos or paste owner/repo" spellcheck="false" autocomplete="off"></label>
+      <div class="repos" id="repos" role="listbox"></div>
+      <div class="hint" id="repo-hint"></div>
+    </div>
+
+    <div id="src-folder" hidden>
+      <div class="label">Folder</div>
+      <div class="folder">
+        <svg style="color:var(--fg3);width:20px;height:20px"><use href="#i-folder"/></svg>
+        <div class="meta"><div class="path" id="folder-path">No folder chosen</div><div class="what" id="folder-what">Pick a git checkout on this Mac.</div></div>
+        <button class="btn" id="pick" type="button">Choose…</button>
+      </div>
+    </div>
+
+    <div id="src-empty" hidden>
+      <div class="empty-src" style="margin-top:14px">A plain workspace with its own tabs and logins. You can link a project later in Settings → Spaces.</div>
+    </div>
+
+    <div class="label">Name</div>
+    <div class="name-row">
+      <span class="tile" id="name-tile">W</span>
+      <label class="field"><input id="name" placeholder="Workspace name" spellcheck="false" autocomplete="off" maxlength="60"></label>
+    </div>
+    <div class="label">Color</div>
+    <div class="colors" id="colors" role="radiogroup" aria-label="Color"></div>
+  </div>
+  <footer>
+    <span class="note" id="foot-note"></span>
+    <span class="sp"></span>
+    <button class="btn ghost" id="cancel" type="button">Cancel</button>
+    <button class="primary" id="create-btn" type="button" disabled>Create workspace</button>
+  </footer>
+</section>
+
+<script>
+(() => {
+  'use strict';
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.veloxWorkspaces;
+  const post = (m) => { try { if (handler) handler.postMessage(JSON.stringify(m)); } catch (_) {} };
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  const icon = (name) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + name); s.appendChild(u); return s; };
+  const initial = (name) => ((name || '?').trim()[0] || '?').toUpperCase();
+  function tile(name, color, cls, iconBody) {
+    const t = el('span', 'tile' + (cls ? ' ' + cls : ''), iconBody ? null : initial(name));
+    t.style.background = color + '2E';
+    t.style.color = color;
+    if (iconBody) {
+      // Bundled Lucide markup from Velox itself (never page data).
+      const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      s.setAttribute('viewBox', '0 0 24 24');
+      s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '2');
+      s.setAttribute('stroke-linecap', 'round'); s.setAttribute('stroke-linejoin', 'round');
+      s.innerHTML = iconBody;
+      s.style.cssText = 'width:13px !important;height:13px !important';
+      t.appendChild(s);
+    }
+    return t;
+  }
+  function ago(iso) {
+    const t = Date.parse(iso); if (!t) return '';
+    const d = (Date.now() - t) / 1000;
+    if (d < 3600) return Math.max(1, Math.floor(d / 60)) + 'm';
+    if (d < 86400) return Math.floor(d / 3600) + 'h';
+    if (d < 86400 * 30) return Math.floor(d / 86400) + 'd';
+    return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+  const home = (p) => p.replace(/^\/Users\/[^/]+/, '~');
+  const parseSlug = (s) => {
+    const m = s.trim().replace(/\.git$/, '').replace(/\/$/, '').match(/^(?:https?:\/\/)?(?:github\.com[/:]|git@github\.com:)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+    return m ? m[1] + '/' + m[2] : null;
+  };
+
+  let S = null;
+  let mode = null;
+  let hl = 0;
+  let confirming = null;
+  const form = { src: 'github', repo: null, name: '', nameEdited: false, color: null, repoHl: 0 };
+
+  window.veloxWorkspacesState = (next) => {
+    const opening = next.mode !== mode;
+    S = next;
+    document.documentElement.toggleAttribute('data-dark', next.theme === 'dark');
+    document.documentElement.toggleAttribute('data-light', next.theme === 'light');
+    requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.removeAttribute('data-boot')));
+    mode = next.mode;
+    $('switcher').hidden = mode !== 'switcher';
+    if (mode !== 'switcher') $('palette-scrim').hidden = true;
+    $('agents').hidden = mode !== 'agents';
+    $('create').hidden = mode !== 'create';
+    $('handoff').hidden = mode !== 'handoff';
+    $('scrim').hidden = mode !== 'create' && mode !== 'handoff';
+    if (mode === 'switcher') {
+      $('switcher').style.left = Math.max(8, next.anchor[0]) + 'px';
+      $('switcher').style.top = next.anchor[1] + 'px';
+      $('switcher').classList.toggle('palette', !!next.centered);
+      $('switcher').style.width = next.centered && next.palette_width ? next.palette_width + 'px' : '';
+      $('palette-scrim').hidden = !next.centered;
+      if (opening) { $('q').value = ''; hl = Math.max(0, items().findIndex((x) => x.ws && !x.ws.current)); confirming = null; setTimeout(() => $('q').focus(), 0); }
+      renderSwitcher();
+    } else if (mode === 'agents') {
+      $('agents').style.left = Math.max(8, next.anchor[0]) + 'px';
+      $('agents').style.top = next.anchor[1] + 'px';
+      if (opening) { agentSelection = null; setTimeout(() => $('agents').focus(), 0); }
+      renderAgents();
+    } else if (mode === 'handoff') {
+      renderHandoff();
+    } else {
+      if (opening) resetForm();
+      if (next.picked && form.src === 'folder') {
+        if (!form.nameEdited) form.name = next.picked.name;
+      }
+      renderCreate();
+    }
+  };
+
+  // ---------------- Switcher ----------------
+  function items() {
+    if (!S) return [];
+    const q = $('q').value.trim().toLowerCase();
+    const list = S.workspaces.filter((w) => !q || w.name.toLowerCase().includes(q) || w.github.toLowerCase().includes(q)).map((ws, i) => ({ ws, i }));
+    const actions = [
+      { action: 'new', label: 'New workspace', icon: 'plus', hint: '⌘N' },
+      { action: 'settings', label: 'Workspace settings', icon: 'settings', hint: '' },
+    ].filter((a) => !q || a.label.toLowerCase().includes(q) || 'create add'.includes(q));
+    return list.concat(actions);
+  }
+  function renderSwitcher() {
+    const list = $('list');
+    list.textContent = '';
+    const all = items();
+    hl = Math.max(0, Math.min(hl, all.length - 1));
+    const shown = all.filter((x) => x.ws);
+    if (shown.length) list.appendChild(el('div', 'section', 'Workspaces'));
+    shown.forEach((x) => {
+      const w = x.ws;
+      const row = el('button', 'ws');
+      row.type = 'button';
+      row.dataset.index = all.indexOf(x);
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(w.current));
+      row.appendChild(tile(w.name, w.color, null, w.icon));
+      const meta = el('div', 'meta');
+      meta.appendChild(el('span', 'name', w.name));
+      const sub = el('span', 'sub');
+      if (w.github || w.path) {
+        sub.appendChild(el('span', '', w.github || home(w.path)));
+        if (w.branch) { sub.appendChild(icon('branch')); sub.appendChild(el('span', '', w.branch)); }
+      } else {
+        sub.appendChild(el('span', '', w.tabs + (w.tabs === 1 ? ' tab' : ' tabs')));
+      }
+      meta.appendChild(sub);
+      row.appendChild(meta);
+      const end = el('div', 'end');
+      if (w.agent_status) {
+        const dot = el('span', 'workspace-dot ' + w.agent_status);
+        dot.title = w.agent_status === 'unknown-stale' ? 'Last synced' : STATUS[w.agent_status];
+        dot.setAttribute('aria-label', dot.title);
+        end.appendChild(dot);
+      }
+      if (confirming === w.id) {
+        const c = el('div', 'confirm', 'Delete workspace?');
+        const no = el('button', '', 'Keep');
+        no.type = 'button';
+        no.addEventListener('click', (e) => { e.stopPropagation(); confirming = null; renderSwitcher(); });
+        const yes = el('button', 'yes', 'Delete');
+        yes.type = 'button';
+        yes.addEventListener('click', (e) => { e.stopPropagation(); confirming = null; post({ kind: 'delete', id: w.id }); });
+        c.append(no, yes);
+        end.appendChild(c);
+      } else {
+        if (w.removable && !w.current) {
+          const del = el('button', 'del');
+          del.type = 'button';
+          del.title = 'Delete workspace (closes its tabs and clears its logins)';
+          del.setAttribute('aria-label', 'Delete ' + w.name);
+          del.appendChild(icon('trash'));
+          del.addEventListener('click', (e) => { e.stopPropagation(); confirming = w.id; renderSwitcher(); });
+          end.appendChild(del);
+        }
+        if (w.current) { const c = icon('check'); c.classList.add('check'); end.appendChild(c); }
+        else end.appendChild(el('span', 'enter', 'Switch ↵'));
+      }
+      row.appendChild(end);
+      row.addEventListener('mousemove', () => { if (hl !== Number(row.dataset.index)) { hl = Number(row.dataset.index); paintHl(); } });
+      row.addEventListener('click', () => choose(x));
+      list.appendChild(row);
+    });
+    if (!shown.length && $('q').value.trim()) list.appendChild(el('div', 'none', 'No workspace matches “' + $('q').value.trim() + '”.'));
+    const acts = all.filter((x) => x.action);
+    if (acts.length) list.appendChild(el('div', 'section', 'Actions'));
+    acts.forEach((x) => {
+      const row = el('button', 'action');
+      row.type = 'button';
+      row.dataset.index = all.indexOf(x);
+      row.setAttribute('role', 'option');
+      const ico = el('span', 'ico'); ico.appendChild(icon(x.icon)); row.appendChild(ico);
+      row.appendChild(document.createTextNode(x.label));
+      if (x.hint) row.appendChild(el('span', 'hint', x.hint));
+      row.addEventListener('mousemove', () => { if (hl !== Number(row.dataset.index)) { hl = Number(row.dataset.index); paintHl(); } });
+      row.addEventListener('click', () => choose(x));
+      list.appendChild(row);
+    });
+    paintHl();
+  }
+  function paintHl() {
+    $('list').querySelectorAll('[data-index]').forEach((n) => {
+      const on = Number(n.dataset.index) === hl;
+      n.classList.toggle('hl', on);
+      if (on) n.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function choose(x) {
+    if (!x) return;
+    if (x.action === 'new') post({ kind: 'open-create' });
+    else if (x.action === 'settings') post({ kind: 'settings' });
+    else if (x.ws.current) post({ kind: 'close' });
+    else post({ kind: 'switch', id: x.ws.id });
+  }
+  $('q').addEventListener('input', () => { hl = 0; confirming = null; renderSwitcher(); });
+
+  // ---------------- Agents ----------------
+  function checkoutName(path) {
+    return path?.split('/').filter(Boolean).at(-1) || '';
+  }
+  function option(label, value) {
+    const node = el('option', '', label);
+    node.value = value;
+    return node;
+  }
+  let agentSelection = null;
+  let lastInbox = '';
+  const STATUS = {
+    'needs-you': 'Needs you', running: 'Running',
+    'ready-for-review': 'Ready for review', 'unknown-stale': 'Other threads',
+  };
+  function agentRows() {
+    return Object.keys(STATUS).flatMap((status) => S.agents.filter((agent) => agent.status === status));
+  }
+  function paintAgentHl(scroll) {
+    $('agents-list').querySelectorAll('.agent').forEach((row) => {
+      const current = row.dataset.id === agentSelection;
+      row.classList.toggle('hl', current);
+      row.setAttribute('aria-selected', current);
+      if (current && scroll) row.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function renderAgents() {
+    const list = $('agents-list');
+    const rows = agentRows();
+    const unread = rows.filter((entry) => entry.unread).length;
+    $('agents-count').textContent = unread ? unread + ' unread' : '';
+    $('agents-refresh').classList.toggle('busy', !!S.agents_loading);
+    $('agents-foot').hidden = !rows.length;
+    const signature = JSON.stringify([rows, S.agents_stale, S.agents_stale ? S.agents_synced_at : null, S.agents_message, S.workspaces.map(({id, name}) => [id, name]), !rows.length && S.agents_loading]);
+    if (signature === lastInbox && list.childNodes.length) {
+      if (!agentSelection) agentSelection = rows[0]?.id;
+      paintAgentHl(false);
+      return;
+    }
+    lastInbox = signature;
+    list.textContent = '';
+    if (S.agents_message || !rows.length) {
+      const empty = el('div', 'agents-empty');
+      const detail = S.agents_message || (S.agents_loading ? 'Looking for T3 threads…' : 'No T3 threads yet');
+      empty.appendChild(el('span', '', detail));
+      const open = el('button', 'btn', 'Open T3');
+      open.type = 'button';
+      open.addEventListener('click', () => post({ kind: 'open-t3' }));
+      empty.appendChild(open);
+      list.appendChild(empty);
+    }
+    if (!rows.some((entry) => entry.id === agentSelection)) agentSelection = rows[0]?.id;
+    for (const [status, label] of Object.entries(STATUS)) {
+      const entries = rows.filter((entry) => entry.status === status);
+      if (!entries.length) continue;
+      const group = el('div', 'group');
+      const synced = S.agents_synced_at && new Date(S.agents_synced_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const heading = S.agents_stale && status === 'unknown-stale' ? (synced ? 'Last synced at ' + synced : 'Last synced') : label;
+      group.appendChild(el('div', 'ghead', heading));
+      for (const entry of entries) {
+        const row = el('button', 'agent');
+        row.type = 'button';
+        row.dataset.id = entry.id;
+        row.setAttribute('role', 'option');
+        row.appendChild(el('span', 'dot ' + (entry.unread && !S.agents_stale ? 'unread' : entry.status)));
+        const meta = el('div', 'meta');
+        meta.appendChild(el('div', 'title', entry.title));
+        const workspace = S.workspaces.find((space) => space.id === entry.workspace);
+        const info = [workspace?.name || entry.project || 'Other projects', entry.branch, checkoutName(entry.checkout), entry.waiting ? 'Waiting' : ''].filter(Boolean).join(' · ');
+        meta.appendChild(el('div', 'sub', info));
+        row.appendChild(meta);
+        if (entry.checkout) row.title = entry.checkout;
+        if (entry.unread) row.setAttribute('aria-label', entry.title + ', unread, ' + info);
+        row.addEventListener('focus', () => { agentSelection = entry.id; paintAgentHl(false); });
+        row.addEventListener('click', () => post({ kind: 'open-agent', id: entry.id }));
+        group.appendChild(row);
+        if (!workspace && S.workspaces.length) {
+          const bind = el('select', 'agent-bind');
+          bind.setAttribute('aria-label', 'Bind ' + entry.title + ' to workspace');
+          bind.appendChild(option('Bind to workspace…', ''));
+          for (const space of S.workspaces) {
+            bind.appendChild(option(space.name + (space.id === entry.suggestion ? ' (suggested)' : ''), space.id));
+          }
+          bind.addEventListener('change', () => {
+            if (bind.value) post({ kind: 'bind-agent', id: entry.id, workspace: bind.value });
+          });
+          group.appendChild(bind);
+        }
+      }
+      list.appendChild(group);
+    }
+    paintAgentHl(false);
+  }
+  $('agents-refresh').addEventListener('click', () => post({ kind: 'refresh-agents' }));
+
+  let handoffKey = null;
+  let handoffSections = new Set();
+  let handoffOptionsKey = '';
+  function renderHandoff() {
+    const data = S.handoff;
+    if (!data) return;
+    const initial = data.key !== handoffKey;
+    if (initial) {
+      handoffKey = data.key;
+      handoffSections = new Set();
+      handoffOptionsKey = '';
+    }
+    const dest = $('destination');
+    const rank = entry => entry.id === data.active_pin ? 3 : entry.id.startsWith('pin:') ? 2 : Number(entry.workspace === data.source_workspace);
+    const threads = S.agents.slice().sort((a, b) => rank(b) - rank(a));
+    const signature = JSON.stringify(threads.map((entry) => [entry.id, entry.title, entry.workspace, entry.branch, entry.checkout]));
+    if (signature !== handoffOptionsKey) {
+      handoffOptionsKey = signature;
+      const previous = initial ? (data.active_pin || '') : dest.value;
+      dest.replaceChildren(option(threads.length ? 'Choose a thread…' : 'No T3 threads available', ''));
+      for (const entry of threads) {
+        const workspace = S.workspaces.find((space) => space.id === entry.workspace);
+        const detail = [workspace?.name || entry.project || 'Other projects', entry.branch, checkoutName(entry.checkout)].filter(Boolean).join(' · ');
+        const choice = option((entry.id.startsWith('pin:') ? 'Pinned · ' : '') + entry.title + ' · ' + detail, entry.id);
+        if (entry.checkout) choice.title = entry.checkout;
+        dest.appendChild(choice);
+      }
+      const local = threads.filter((entry) => entry.workspace === data.source_workspace);
+      if (threads.some((entry) => entry.id === previous)) dest.value = previous;
+      else if (!previous && local.filter(t=>t.id.startsWith('pin:')).length === 1) dest.value = local.find(t=>t.id.startsWith('pin:')).id;
+      else if (!previous && local.length === 1) dest.value = local[0].id;
+    }
+    const evidence = $('evidence');
+    if (!data.loading && (!evidence.childNodes.length || evidence.dataset.key !== data.key)) {
+      evidence.dataset.key = data.key;
+      evidence.textContent = '';
+      handoffSections.add(data.sections.some((entry) => entry.id === 'selection') ? 'selection' : 'page');
+      for (const extra of ['dom','css','viewport','diff']) if (data.sections.some(s=>s.id===extra)) handoffSections.add(extra);
+      for (const section of data.sections) {
+        const label = el('label');
+        const input = el('input');
+        input.type = 'checkbox';
+        input.checked = handoffSections.has(section.id);
+        input.addEventListener('change', () => {
+          if (input.checked) handoffSections.add(section.id);
+          else handoffSections.delete(section.id);
+          updateDraftPreview();
+        });
+        label.append(input, document.createTextNode(section.label));
+        evidence.appendChild(label);
+      }
+    } else if (data.loading) {
+      evidence.textContent = '';
+    }
+    updateDraftPreview();
+  }
+  function updateDraftPreview() {
+    const data = S.handoff;
+    if (!data) return;
+    const draft = data.sections.filter((section) => handoffSections.has(section.id)).map((section) => section.text).join('\n\n');
+    const dest = $('destination').value;
+    $('draft-preview').textContent = draft;
+    $('handoff-crop').hidden = !data.sections.some(s=>s.id==='dom' && s.text.includes('Velox Inspector'));
+    $('handoff-stage').disabled = !dest || !draft || (S.agents_stale && !dest.startsWith('pin:'));
+    $('handoff-copy').disabled = !dest || !draft || !!data.crop;
+    $('handoff-crop').textContent = data.crop ? 'Remove image' : 'Add image';
+    const preview = $('crop-preview');
+    preview.hidden = !data.crop;
+    if (data.crop) preview.src = 'data:image/png;base64,' + data.crop;
+    else preview.removeAttribute('src');
+    $('draft-message').textContent = data.loading ? 'Reading the page…' :
+      data.crop ? 'The image includes visible text without redaction. Review it before opening the draft.' :
+      !dest && !$('destination').options[1] ? (S.agents_message || 'Open or pin a thread in T3 first.') :
+      'Review the text before opening it. You send it in T3.';
+  }
+  $('destination').addEventListener('change', updateDraftPreview);
+  $('handoff-crop').onclick = () => post({kind:'toggle-crop',key:handoffKey});
+  $('close-handoff').addEventListener('click', () => post({ kind: 'close' }));
+  for (const [button, copy] of [['handoff-stage', false], ['handoff-copy', true]]) {
+    $(button).addEventListener('click', () => post({
+      kind: 'send-draft', key: handoffKey, id: $('destination').value, sections: Array.from(handoffSections), copy
+    }));
+  }
+
+  // ---------------- Create ----------------
+  function resetForm() {
+    const used = new Set(S.workspaces.map((w) => w.color.toLowerCase()));
+    const free = S.colors.find((c) => !used.has(c[1].toLowerCase()));
+    Object.assign(form, { src: 'github', repo: null, name: '', nameEdited: false, color: (free || S.colors[0])[1], repoHl: 0 });
+    $('repo-q').value = '';
+    $('name').value = '';
+    setTimeout(() => $('repo-q').focus(), 30);
+  }
+  function repoOptions() {
+    const q = $('repo-q').value.trim();
+    const ql = q.toLowerCase();
+    const repos = (S.repos || []).filter((r) => !ql || r.slug.toLowerCase().includes(ql) || r.description.toLowerCase().includes(ql)).slice(0, 60);
+    const slug = parseSlug(q);
+    if (slug && !repos.some((r) => r.slug.toLowerCase() === slug.toLowerCase())) {
+      repos.unshift({ slug, description: 'Clone ' + slug + ' from GitHub', private: false, pushed: '', local: null, workspace: null, typed: true });
+    }
+    return repos;
+  }
+  function renderCreate() {
+    $('source').querySelectorAll('button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.src === form.src)));
+    $('src-github').hidden = form.src !== 'github';
+    $('src-folder').hidden = form.src !== 'folder';
+    $('src-empty').hidden = form.src !== 'empty';
+    if (form.src === 'github') renderRepos();
+    if (form.src === 'folder') renderFolder();
+    if (!form.nameEdited) $('name').value = form.name;
+    const t = $('name-tile');
+    t.textContent = initial($('name').value || 'W');
+    t.style.background = form.color + '2E';
+    t.style.color = form.color;
+    const colors = $('colors');
+    colors.textContent = '';
+    S.colors.forEach(([label, hex]) => {
+      const b = el('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(hex === form.color));
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.style.background = hex;
+      b.style.color = hex;
+      b.addEventListener('click', () => { form.color = hex; renderCreate(); });
+      colors.appendChild(b);
+    });
+    const ok = canCreate();
+    $('create-btn').disabled = !ok;
+    const note = $('foot-note');
+    note.textContent = '';
+    if (ok) {
+      note.appendChild(el('b', '', '⌘↩'));
+      note.appendChild(document.createTextNode('Create'));
+    }
+  }
+  function renderRepos() {
+    const box = $('repos');
+    box.textContent = '';
+    const hint = $('repo-hint');
+    hint.textContent = '';
+    hint.classList.remove('risk');
+    if (S.repos_loading && !S.repos) {
+      const r = el('div', 'hint'); r.appendChild(el('span', 'spin')); r.appendChild(document.createTextNode('Loading your GitHub repos…')); box.appendChild(r);
+    }
+    if (S.repos_error) {
+      hint.classList.add('risk');
+      hint.textContent = S.repos_error + ' You can still paste owner/repo.';
+    }
+    const options = repoOptions();
+    form.repoHl = Math.max(0, Math.min(form.repoHl, Math.max(0, options.length - 1)));
+    options.forEach((r, i) => {
+      const row = el('button', 'repo' + (form.repo && form.repo.slug === r.slug ? ' sel' : '') + (i === form.repoHl ? ' hl' : ''));
+      row.type = 'button';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(!!(form.repo && form.repo.slug === r.slug)));
+      const ico = icon(r.private ? 'lock' : 'repo'); ico.classList.add('ico'); row.appendChild(ico);
+      const meta = el('div', 'meta');
+      const slug = el('div', 'slug');
+      const [owner, name] = r.slug.split('/');
+      slug.appendChild(el('i', '', owner + '/'));
+      slug.appendChild(document.createTextNode(name));
+      meta.appendChild(slug);
+      if (r.description) meta.appendChild(el('div', 'desc', r.description));
+      row.appendChild(meta);
+      if (r.workspace) row.appendChild(el('span', 'chip accent', r.workspace));
+      else if (r.local) row.appendChild(el('span', 'chip', 'On this Mac'));
+      if (r.pushed) row.appendChild(el('span', 'when', ago(r.pushed)));
+      row.addEventListener('mousemove', () => { if (form.repoHl !== i) { form.repoHl = i; box.querySelectorAll('.repo').forEach((n, j) => n.classList.toggle('hl', j === i)); } });
+      row.addEventListener('click', () => pickRepo(r));
+      box.appendChild(row);
+    });
+    if (!options.length && S.repos && !S.repos_loading) box.appendChild(el('div', 'hint', 'No repos match. Paste owner/repo to clone any GitHub repo.'));
+    if (form.repo && !S.repos_error) {
+      if (form.repo.workspace) { hint.classList.add('risk'); hint.textContent = 'Already the project of “' + form.repo.workspace + '”. Creating another workspace for it is fine.'; }
+      else if (form.repo.local) { hint.textContent = 'Uses the existing checkout at '; hint.appendChild(el('code', '', home(form.repo.local))); }
+      else { hint.textContent = 'Clones to '; hint.appendChild(el('code', '', home(S.dev_dir) + '/' + form.repo.slug.split('/')[1])); }
+    }
+  }
+  function renderFolder() {
+    const p = S.picked;
+    $('folder-path').textContent = p ? home(p.path) : 'No folder chosen';
+    const what = $('folder-what');
+    what.style.color = '';
+    if (!p) what.textContent = 'Pick a git checkout on this Mac.';
+    else if (!p.is_repo) { what.textContent = 'Not a git repository'; what.style.color = 'var(--risk)'; }
+    else what.textContent = p.github ? 'GitHub · ' + p.github : 'Git repository without a GitHub remote';
+    $('pick').textContent = p ? 'Change…' : 'Choose…';
+  }
+  function pickRepo(r) {
+    form.repo = r;
+    if (!form.nameEdited) {
+      const base = r.slug.split('/')[1].replace(/[-_.]+/g, ' ').trim();
+      form.name = base.charAt(0).toUpperCase() + base.slice(1);
+    }
+    renderCreate();
+  }
+  function canCreate() {
+    const name = $('name').value.trim();
+    if (!name) return false;
+    if (form.src === 'github') return !!form.repo;
+    if (form.src === 'folder') return !!(S.picked && S.picked.is_repo);
+    return true;
+  }
+  function create() {
+    if (!canCreate()) return;
+    const msg = { kind: 'create', name: $('name').value.trim(), color: form.color, github: '', path: '' };
+    if (form.src === 'github') { msg.github = form.repo.slug; msg.path = form.repo.local || ''; }
+    if (form.src === 'folder') { msg.path = S.picked.path; msg.github = S.picked.github || ''; }
+    $('create-btn').disabled = true;
+    post(msg);
+  }
+  function selectSource(src) {
+    form.src = src;
+    if (form.src === 'empty' && !form.nameEdited) form.name = '';
+    if (form.src === 'folder' && S.picked && !form.nameEdited) form.name = S.picked.name;
+    renderCreate();
+    if (form.src === 'github') $('repo-q').focus();
+    else if (form.src === 'folder') $('pick').focus();
+    else if (form.src === 'empty') $('name').focus();
+  }
+  $('source').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-src]');
+    if (b) selectSource(b.dataset.src);
+  });
+  $('source').addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const btns = Array.from($('source').querySelectorAll('button[data-src]'));
+    const idx = btns.findIndex((b) => b.dataset.src === form.src);
+    if (idx < 0) return;
+    e.preventDefault();
+    const next = btns[(idx + (e.key === 'ArrowRight' ? 1 : btns.length - 1)) % btns.length];
+    selectSource(next.dataset.src);
+    next.focus();
+  });
+  $('colors').addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!S || !S.colors.length) return;
+    const idx = S.colors.findIndex(([, hex]) => hex === form.color);
+    if (idx < 0) return;
+    e.preventDefault();
+    const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : S.colors.length - 1)) % S.colors.length;
+    form.color = S.colors[nextIdx][1];
+    renderCreate();
+    const btn = $('colors').children[nextIdx];
+    if (btn) btn.focus();
+  });
+  $('repo-q').addEventListener('input', () => {
+    form.repoHl = 0;
+    const slug = parseSlug($('repo-q').value);
+    if (slug) pickRepo(repoOptions()[0]);
+    else renderCreate();
+  });
+  $('repo-q').addEventListener('keydown', (e) => {
+    const n = repoOptions().length;
+    if (e.key === 'ArrowDown') { e.preventDefault(); form.repoHl = Math.min(n - 1, form.repoHl + 1); renderRepos(); scrollRepo(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); form.repoHl = Math.max(0, form.repoHl - 1); renderRepos(); scrollRepo(); }
+    if (e.key === 'Enter' && !e.metaKey) { e.preventDefault(); const r = repoOptions()[form.repoHl]; if (r) { pickRepo(r); $('name').focus(); } }
+  });
+  function scrollRepo() { const r = $('repos').children[form.repoHl]; if (r) r.scrollIntoView({ block: 'nearest' }); }
+  $('name').addEventListener('input', () => { form.nameEdited = $('name').value.trim() !== ''; form.name = $('name').value; renderCreate(); });
+  $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+  $('pick').addEventListener('click', () => post({ kind: 'pick-folder' }));
+  $('reload').addEventListener('click', () => post({ kind: 'load-repos' }));
+  $('cancel').addEventListener('click', () => post({ kind: 'close' }));
+  $('create-btn').addEventListener('click', create);
+  $('scrim').addEventListener('mousedown', () => post({ kind: 'close' }));
+
+  // Clicks outside the switcher close it.
+  document.addEventListener('mousedown', (e) => {
+    if (mode === 'switcher' && !e.target.closest('#switcher')) post({ kind: 'close' });
+    if (mode === 'agents' && !e.target.closest('#agents')) post({ kind: 'close' });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (mode === 'switcher' && confirming) { confirming = null; renderSwitcher(); return; }
+      post({ kind: 'close' });
+      return;
+    }
+    if (mode === 'switcher') {
+      const all = items();
+      if (e.metaKey && (e.key === 'n' || e.key === 'N')) { e.preventDefault(); post({ kind: 'open-create' }); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); hl = Math.min(all.length - 1, hl + 1); paintHl(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); hl = Math.max(0, hl - 1); paintHl(); }
+      else if (e.key === 'Home') { e.preventDefault(); hl = 0; paintHl(); }
+      else if (e.key === 'End') { e.preventDefault(); hl = Math.max(0, all.length - 1); paintHl(); }
+      else if (e.key === 'Enter' && !e.target.closest('.confirm')) { e.preventDefault(); choose(all[hl]); }
+      else if (/^[1-9]$/.test(e.key) && !$('q').value) {
+        e.preventDefault();
+        const w = S.workspaces[Number(e.key) - 1];
+        if (w) choose({ ws: w });
+      }
+    } else if (mode === 'agents') {
+      if (e.target.closest('select, #agents-refresh, .agents-empty')) return;
+      const rows = agentRows();
+      const index = Math.max(0, rows.findIndex((entry) => entry.id === agentSelection));
+      const position = new Map([['ArrowDown', index + 1], ['ArrowUp', index - 1], ['Home', 0], ['End', rows.length - 1]]).get(e.key);
+      if (position !== undefined && rows.length) {
+        e.preventDefault();
+        agentSelection = rows[Math.max(0, Math.min(rows.length - 1, position))].id;
+        $('agents').focus({preventScroll: true});
+        paintAgentHl(true);
+      } else if (e.key === 'Enter' && agentSelection) {
+        e.preventDefault();
+        post({ kind: 'open-agent', id: agentSelection });
+      }
+    } else if (mode === 'create') {
+      if (e.metaKey && e.key === 'Enter') { e.preventDefault(); create(); }
+    }
+  });
+
+  post({ kind: 'ready' });
+})();
+</script>
+</body>
+</html>

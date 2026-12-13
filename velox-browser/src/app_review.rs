@@ -197,6 +197,10 @@ struct ReviewSession {
     route: Route,
     chosen_viewport: ReviewViewport,
     baselines: [Option<ReviewSample>; 3],
+    baseline_png: [Option<String>; 3],
+    compare_next: bool,
+    desktop_result: Option<serde_json::Value>,
+    revision: String,
     evidence: Option<ReviewEvidence>,
     png: Option<String>,
     shared_to: Option<String>,
@@ -274,6 +278,10 @@ impl ReviewSession {
             route,
             chosen_viewport,
             baselines: [const { None }; 3],
+            baseline_png: [const { None }; 3],
+            compare_next: false,
+            desktop_result: None,
+            revision: String::new(),
             evidence: None,
             png: None,
             shared_to: None,
@@ -351,7 +359,9 @@ impl ReviewSession {
         });
         let commit = || {
             if let Some(baseline) = new_baseline {
-                self.baselines[review_preview::viewport_index(evidence.viewport)] = Some(baseline);
+                let index = review_preview::viewport_index(evidence.viewport);
+                self.baselines[index] = Some(baseline);
+                self.baseline_png[index] = png.clone();
             }
             self.chosen_viewport = evidence.viewport;
             self.evidence = Some(evidence);
@@ -484,7 +494,9 @@ impl ReviewTarget {
     fn id(&self) -> String {
         match self {
             Self::Pin { id, .. } => id.to_string(),
-            Self::Launcher { listed_id: None, .. } => "selected".into(),
+            Self::Launcher {
+                listed_id: None, ..
+            } => "selected".into(),
             Self::Launcher {
                 listed_id: Some(id),
                 ..
@@ -738,7 +750,11 @@ impl BrowserController {
             .into_iter()
             .filter_map(|pin| {
                 let route = self.storage.t3_link(&pin.url).ok()?;
-                let store_id = self.storage.existing_t3_store_identifier(&route).ok().flatten();
+                let store_id = self
+                    .storage
+                    .existing_t3_store_identifier(&route)
+                    .ok()
+                    .flatten();
                 Some((
                     ReviewTarget::Pin {
                         id: pin.id,
@@ -794,6 +810,7 @@ impl BrowserController {
             self.show_toast("Review preview is unavailable in private browsing");
             return;
         }
+        self.refresh_project();
         if self.current_review_launcher_chats().is_none() {
             self.review.launcher_chats = None;
         }
@@ -886,8 +903,47 @@ impl BrowserController {
                 }
                 if let Some(png) = &session.png {
                     result["imagePngBase64"] = serde_json::json!(png);
+                    if !evidence.baseline_created {
+                        result["beforePng"] = serde_json::json!(
+                            session.baseline_png[review_preview::viewport_index(evidence.viewport)]
+                        );
+                    }
                 }
                 state["result"] = result;
+                state["desktopResult"] = serde_json::json!(session.desktop_result);
+                let stale = !session.revision.is_empty()
+                    && session.revision != self.current_project_revision();
+                let same_route = self
+                    .current_review_source()
+                    .is_some_and(|s| s.route == session.route);
+                let files = self.projects.status.as_ref().map(|s| s.files.len());
+                let errors = self.preview_errors_for_handoff().map_or(0, |e| e.len());
+                let checks = self
+                    .projects
+                    .pr_status
+                    .as_ref()
+                    .and_then(|pr| pr.get("statusCheckRollup"))
+                    .and_then(|v| v.as_array());
+                let checks_label = checks
+                    .filter(|c| !c.is_empty())
+                    .map(|checks| {
+                        let passed = checks
+                            .iter()
+                            .filter(|check| {
+                                matches!(
+                                    check["conclusion"].as_str().or(check["state"].as_str()),
+                                    Some("SUCCESS")
+                                )
+                            })
+                            .count();
+                        format!("{passed}/{} PR checks passed", checks.len())
+                    })
+                    .unwrap_or_else(|| "PR checks unknown".into());
+                state["context"] = serde_json::json!({
+                    "note": if !same_route {"Different route selected"} else if stale {"Project changed · recheck this preview"} else {""},
+                    "files":files,"errors":if same_route && self.active_tab_id.as_ref().is_some_and(|id|self.dev_preview.tabs.get(id).is_some_and(|t|t.capture_errors)){Some(errors)}else{None},
+                    "checks": checks_label
+                });
             }
         }
         review_preview::render(&panel.panel.web_view, &state);
@@ -935,6 +991,13 @@ impl BrowserController {
             return;
         }
         let route = session.route.clone();
+        let revision = self.current_project_revision();
+        if let Some(session) = self.review.session.as_mut() {
+            if !session.compare_next {
+                session.desktop_result = None;
+            }
+            session.revision = revision;
+        }
         let pending = ReviewCapture::new(viewport, reply);
         let (key, deadline) = (pending.key, pending.deadline);
         self.review.problem = None;
@@ -1242,6 +1305,33 @@ impl BrowserController {
         let Some((checked_by_agent, success)) = self.review.finish_capture(key, result) else {
             return;
         };
+        if let Some(session) = self.review.session.as_mut() {
+            if std::mem::take(&mut session.compare_next)
+                && success
+                && !checked_by_agent
+                && session.shared_to.is_none()
+            {
+                if let Some(evidence) = session
+                    .evidence
+                    .as_ref()
+                    .filter(|e| e.viewport == ReviewViewport::Desktop)
+                {
+                    let mut first = evidence.sidebar_result();
+                    first["imagePngBase64"] = serde_json::json!(session.png);
+                    if !evidence.baseline_created {
+                        first["beforePng"] = serde_json::json!(
+                            session.baseline_png
+                                [review_preview::viewport_index(ReviewViewport::Desktop)]
+                        );
+                    }
+                    self.begin_review_capture(ReviewViewport::Phone, None);
+                    if let Some(session) = self.review.session.as_mut() {
+                        session.desktop_result = Some(first);
+                    }
+                    return;
+                }
+            }
+        }
         if checked_by_agent && !self.review_is_open() {
             self.show_toast(if success {
                 "Agent recheck complete. Open Review preview to see the result."
@@ -1437,7 +1527,10 @@ impl BrowserController {
             self.finish_review_share(key, Err(REVIEW_T3_UNAVAILABLE));
             return;
         }
-        if matches!(share.stage, ReviewDraftStage::Binding | ReviewDraftStage::Writing) {
+        if matches!(
+            share.stage,
+            ReviewDraftStage::Binding | ReviewDraftStage::Writing
+        ) {
             return;
         }
         if share.stage == ReviewDraftStage::Loading && unsafe { share.view.isLoading() } {
@@ -1462,6 +1555,7 @@ impl BrowserController {
             &share.url,
             share.expires_at,
             append.then_some(share.receipt.as_str()),
+            None,
             move |result| {
                 if with_controller(|c| c.on_review_draft_result(key, result)).is_none() {
                     schedule_t3(Duration::ZERO, move || {
@@ -1495,8 +1589,11 @@ impl BrowserController {
         let outcome = match (share.stage, result) {
             (ReviewDraftStage::Binding, DraftResult::Bound)
             | (ReviewDraftStage::Writing, DraftResult::Waiting) => {
-                self.review.share_pending.as_mut().expect("checked share").stage =
-                    ReviewDraftStage::Ready;
+                self.review
+                    .share_pending
+                    .as_mut()
+                    .expect("checked share")
+                    .stage = ReviewDraftStage::Ready;
                 Self::retry_review_draft(key);
                 return;
             }
@@ -1553,21 +1650,17 @@ impl BrowserController {
             return;
         };
         self.review.confirmation = Some(review_id);
-        let alert = objc2_app_kit::NSAlert::new(self.mtm);
-        alert.setMessageText(&NSString::from_str("Copy instructions for hosted T3?"));
-        alert.setInformativeText(&NSString::from_str(&format!(
+        let body = format!(
             "Copy review instructions, open {}, and paste them into the chat to give the agent access to the review.",
             target.name(),
-        )));
-        alert.addButtonWithTitle(&NSString::from_str("Copy instructions & open"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        let completion = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+        );
+        let on_done = move |response: crate::dialog::Response| {
             with_controller(|c| {
                 if c.review.confirmation != Some(review_id) {
                     return;
                 }
                 c.review.confirmation = None;
-                if response != objc2_app_kit::NSAlertFirstButtonReturn
+                if !matches!(response, crate::dialog::Response::Primary(_))
                     || !c.review_is_open()
                     || c.review.pending.is_some()
                     || c.review.share_pending.is_some()
@@ -1589,8 +1682,12 @@ impl BrowserController {
                         .is_ok_and(|request| c.open_t3_request(id, &request))
                 });
                 let status = match opened {
-                    Some(true) => "Review instructions copied. Paste them into the T3 chat when it loads.",
-                    Some(false) => "Review instructions copied. Could not open the T3 chat. Open it from the T3 Dock menu and paste.",
+                    Some(true) => {
+                        "Review instructions copied. Paste them into the T3 chat when it loads."
+                    }
+                    Some(false) => {
+                        "Review instructions copied. Could not open the T3 chat. Open it from the T3 Dock menu and paste."
+                    }
                     None => {
                         c.review_share_problem("Could not copy the review instructions.");
                         return;
@@ -1598,8 +1695,11 @@ impl BrowserController {
                 };
                 c.mark_review_shared(&target, status);
             });
-        });
-        alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&completion));
+        };
+        crate::dialog::Dialog::new("Copy instructions for hosted T3?")
+            .body(&body)
+            .primary("Copy instructions & open")
+            .show(&self.window, &self.palette, on_done);
     }
 
     fn mark_review_shared(&mut self, target: &ReviewTarget, status: &'static str) {
@@ -1667,6 +1767,27 @@ pub fn on_review_panel_message(view: &WKWebView, message: review_preview::Messag
         }
         match message {
             Message::Ready => {}
+            Message::Compare => {
+                if c.review.pending.is_some()
+                    || c.review.share_pending.is_some()
+                    || c.review
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.shared_to.is_some())
+                {
+                    return;
+                }
+                if c.review.session.is_none() {
+                    c.start_review(ReviewViewport::Desktop);
+                } else {
+                    c.begin_review_capture(ReviewViewport::Desktop, None);
+                }
+                if c.review.pending.is_some() {
+                    if let Some(session) = c.review.session.as_mut() {
+                        session.compare_next = true;
+                    }
+                }
+            }
             Message::Start { viewport } => {
                 c.start_review(viewport.unwrap_or(ReviewViewport::Desktop))
             }
@@ -1797,6 +1918,9 @@ mod review_session_tests {
             title: title.into(),
             status: None,
             project: None,
+            root: None,
+            repo: None,
+            ..Default::default()
         }
     }
 
@@ -1805,8 +1929,9 @@ mod review_session_tests {
         let title = format!("\0\u{202e}{}", "æ".repeat(85));
         let mut threads = vec![listed_thread("bad/path", "Invalid route")];
         threads.extend((0..101).map(|id| listed_thread(&format!("thread-{id}"), &title)));
-        let snapshot = ReviewLauncherChats::from_threads("work", LIVE_ORIGIN, "store", "env", &threads)
-            .unwrap();
+        let snapshot =
+            ReviewLauncherChats::from_threads("work", LIVE_ORIGIN, "store", "env", &threads)
+                .unwrap();
         assert_eq!(snapshot.chats.len(), 100);
         assert_eq!(snapshot.chats[0].name, "æ".repeat(80));
         assert_eq!(
@@ -1821,7 +1946,8 @@ mod review_session_tests {
         let opaque_id = option.strip_prefix("live-").unwrap();
         assert!(uuid::Uuid::parse_str(opaque_id).is_ok());
         let replacement =
-            ReviewLauncherChats::from_threads("work", LIVE_ORIGIN, "store", "env", &threads).unwrap();
+            ReviewLauncherChats::from_threads("work", LIVE_ORIGIN, "store", "env", &threads)
+                .unwrap();
         assert_ne!(replacement.chats[0].id, snapshot.chats[0].id);
 
         let mut drawer = ReviewDrawer {

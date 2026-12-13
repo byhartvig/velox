@@ -68,3 +68,129 @@ pub fn start_ipc_server(handler: fn(IpcRequest, mpsc::Sender<IpcResponse>)) {
         })
         .ok();
 }
+
+use std::io;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+use velox_core::ipc::{
+    AGENT_TIMEOUT, AgentRequest, MAX_AGENT_REQUEST_BYTES, MAX_AGENT_RESPONSE_BYTES,
+    agent_socket_path, read_agent_frame, write_agent_frame,
+};
+use velox_core::review::{effective_uid, encode_json, verify_peer};
+
+#[derive(Clone)]
+pub(crate) struct AgentReply {
+    sender: mpsc::Sender<IpcResponse>,
+    pub(crate) deadline: Instant,
+}
+
+impl AgentReply {
+    pub(crate) fn send(&self, response: IpcResponse) {
+        if Instant::now() < self.deadline {
+            let _ = self.sender.send(response);
+        }
+    }
+}
+
+pub(crate) fn start_agent_server(handler: fn(AgentRequest, AgentReply)) {
+    let path = agent_socket_path();
+    std::thread::spawn(move || {
+        let (listener, _lock) = match bind_agent_socket(&path) {
+            Ok(bound) => bound,
+            Err(error) => {
+                eprintln!("[velox-agent] Could not bind browser MCP socket: {error}");
+                return;
+            }
+        };
+        let open = Arc::new(AtomicUsize::new(0));
+        for connection in listener.incoming() {
+            let Ok(stream) = connection else {
+                continue;
+            };
+            let slot = AgentConnection(open.clone());
+            if open.fetch_add(1, Ordering::Relaxed) < 8 {
+                std::thread::spawn(move || {
+                    let _slot = slot;
+                    serve_agent(stream, handler);
+                });
+            }
+        }
+    });
+}
+
+struct AgentConnection(Arc<AtomicUsize>);
+
+impl Drop for AgentConnection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn bind_agent_socket(path: &std::path::Path) -> io::Result<(UnixListener, std::fs::File)> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = std::fs::metadata(parent)?;
+    if !dir.is_dir() || dir.uid() != effective_uid() || dir.mode() & 0o022 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(0x100) // Darwin O_NOFOLLOW.
+        .open(path.with_file_name("agent.lock"))?;
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => io::Error::from(io::ErrorKind::AddrInUse),
+        std::fs::TryLockError::Error(error) => error,
+    })?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() && meta.uid() == effective_uid() => {
+            match UnixStream::connect(path) {
+                Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(path)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok((listener, lock))
+}
+
+fn serve_agent(stream: UnixStream, handler: fn(AgentRequest, AgentReply)) {
+    if verify_peer(&stream).is_err() {
+        return;
+    }
+    let response = match read_agent_frame(&stream, MAX_AGENT_REQUEST_BYTES, Duration::from_secs(2))
+    {
+        Ok(None) => return,
+        Ok(Some(frame)) => match serde_json::from_slice::<AgentRequest>(&frame) {
+            Ok(request) => {
+                let (sender, receiver) = mpsc::channel();
+                let deadline = Instant::now() + AGENT_TIMEOUT;
+                DispatchQueue::main().exec_async(move || {
+                    if Instant::now() < deadline {
+                        handler(request, AgentReply { sender, deadline });
+                    }
+                });
+                receiver
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_| IpcResponse::err("Browser action did not finish in time."))
+            }
+            Err(_) => IpcResponse::err("Invalid browser MCP request."),
+        },
+        Err(_) => IpcResponse::err("Invalid browser MCP frame."),
+    };
+    let frame = encode_json(&response, MAX_AGENT_RESPONSE_BYTES).unwrap_or_else(|_| {
+        b"{\"ok\":false,\"error\":\"Browser result exceeds the size limit.\"}".to_vec()
+    });
+    let _ = write_agent_frame(&stream, &frame, Duration::from_secs(3));
+}

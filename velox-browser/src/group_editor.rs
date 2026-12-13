@@ -53,8 +53,8 @@ pub fn color_hex(color: &NSColor) -> Option<String> {
 
 fn label(mtm: MainThreadMarker, text: &str, palette: &ThemePalette, frame: CGRect) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&theme::font_medium(11.5)));
-    l.setTextColor(Some(&palette.text_tertiary));
+    l.setFont(Some(&theme::font_medium(12.0)));
+    l.setTextColor(Some(&palette.text_secondary));
     l.setFrame(frame);
     l
 }
@@ -87,7 +87,8 @@ impl GroupEditor {
             NSView::alloc(mtm),
             CGRect::new(CGPoint::new(PAD + 38.0, y), CGSize::new(W - 2.0 * PAD - 38.0, 30.0)),
         );
-        theme::style_view_layer(&name_box, Some(&palette.muted_bg), None, 8.0);
+        let well = palette.text_primary.colorWithAlphaComponent(if palette.is_dark { 0.06 } else { 0.045 });
+        theme::style_view_layer(&name_box, Some(&well), None, 7.0);
         let name_field = NSTextField::initWithFrame(
             NSTextField::alloc(mtm),
             CGRect::new(CGPoint::new(10.0, 6.0), CGSize::new(W - 2.0 * PAD - 58.0, 18.0)),
@@ -97,7 +98,7 @@ impl GroupEditor {
         name_field.setFocusRingType(NSFocusRingType::None);
         name_field.setFont(Some(&theme::font_medium(13.0)));
         name_field.setTextColor(Some(&palette.text_primary));
-        name_field.setPlaceholderString(Some(&NSString::from_str("Group name")));
+        name_field.setPlaceholderAttributedString(Some(&crate::app::colored_title("Group name", &palette.text_tertiary, &theme::font_medium(13.0))));
         name_field.setStringValue(&NSString::from_str(&group.name));
         name_field.setContinuous(true);
         unsafe {
@@ -129,6 +130,7 @@ impl GroupEditor {
                 b.setTarget(Some(target));
                 b.setAction(Some(sel!(onGroupEditorSwatch:)));
             }
+            crate::hover::attach_cursor(&b);
             root.addSubview(&b);
             swatches.push(b);
         }
@@ -147,6 +149,7 @@ impl GroupEditor {
             custom_btn.setTarget(Some(target));
             custom_btn.setAction(Some(sel!(onGroupEditorPickColor:)));
         }
+        crate::hover::attach(&custom_btn);
         root.addSubview(&custom_btn);
 
         // Icon
@@ -183,6 +186,11 @@ impl GroupEditor {
         popover.setContentSize(CGSize::new(W, H));
         popover.setBehavior(NSPopoverBehavior::Semitransient);
         popover.setAnimates(true);
+        // Follow Velox's theme, not macOS's
+        let name = unsafe { if palette.is_dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua } };
+        if let Some(appearance) = objc2_app_kit::NSAppearance::appearanceNamed(name) {
+            popover.setAppearance(Some(&appearance));
+        }
 
         let mut editor = Self {
             group_id: group.id.clone(),
@@ -191,7 +199,7 @@ impl GroupEditor {
             name_field,
             search_field,
             custom_btn,
-            palette_muted: palette.muted_bg.clone(),
+            palette_muted: palette.text_primary.colorWithAlphaComponent(if palette.is_dark { 0.08 } else { 0.06 }),
             swatches,
             scroll,
             icon_buttons: Vec::new(),
@@ -251,6 +259,7 @@ impl GroupEditor {
                 b.setTarget(Some(target));
                 b.setAction(Some(sel!(onGroupEditorIcon:)));
             }
+            crate::hover::attach(&b);
             doc.addSubview(&b);
             self.icon_buttons.push(b);
         }
@@ -272,7 +281,7 @@ impl GroupEditor {
             self.custom_btn.setImage(icons::icon("check", 13.0).as_deref());
             self.custom_btn.setContentTintColor(Some(&NSColor::whiteColor()));
         } else {
-            theme::style_view_layer(&self.custom_btn, Some(&self.palette_muted), None, 11.0);
+            theme::style_view_layer(&self.custom_btn, Some(&self.palette_muted), None, 11.0); // neutral well
             self.custom_btn.setImage(icons::icon("pipette", 12.0).as_deref());
             self.custom_btn.setContentTintColor(Some(&palette.text_secondary));
         }

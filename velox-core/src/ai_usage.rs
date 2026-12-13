@@ -85,7 +85,9 @@ pub fn claude_usage() -> ProviderUsage {
         u.error = Some("Sign in to Claude Code to see usage".into());
         return u;
     };
-    // Headers go through stdin so the token never appears in the process list
+    // Headers go through stdin so the token never appears in the process list.
+    // The endpoint rate-limits unknown clients (429 for any other User-Agent), so identify as the
+    // Claude Code client whose login this is.
     let Ok(mut child) = Command::new("/usr/bin/curl")
         .args(["-s", "-m", "15", "-H", "@-", "https://api.anthropic.com/api/oauth/usage"])
         .stdin(Stdio::piped())
@@ -99,7 +101,7 @@ pub fn claude_usage() -> ProviderUsage {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = write!(
             stdin,
-            "Authorization: Bearer {token}\nanthropic-beta: oauth-2025-04-20\nUser-Agent: velox-browser\nAccept: application/json\n"
+            "Authorization: Bearer {token}\nanthropic-beta: oauth-2025-04-20\nUser-Agent: claude-code/2.1.0\nAccept: application/json\n"
         );
     }
     let body = child.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();

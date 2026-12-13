@@ -1,8 +1,10 @@
 <style>
 .top { display: flex; align-items: flex-end; gap: 16px; }
 .top .grow { flex: 1; }
-.find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 10px; background: var(--muted); color: var(--fg3); width: 220px; }
-.find input { all: unset; flex: 1; font-size: 13.5px; color: var(--fg); }
+.find { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px; border-radius: 8px; background: var(--muted); color: var(--fg3); width: 220px; transition: background .15s var(--ease), box-shadow .15s var(--ease); }
+.find:focus-within { background: var(--muted2); box-shadow: 0 0 0 1px var(--accent-mid); }
+.find input { all: unset; flex: 1; font-size: 13px; color: var(--fg); }
+.find input::placeholder { color: var(--fg3); }
 .find svg { width: 14px; height: 14px; }
 .list { display: flex; flex-direction: column; gap: 4px; }
 .item { display: flex; gap: 14px; align-items: flex-start; padding: 14px 14px 14px 16px; margin: 0 -16px; border-radius: 14px; cursor: pointer; transition: background .12s; }
@@ -21,17 +23,48 @@
 .fold { margin-top: 36px; color: var(--fg3); font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
 .fold svg { width: 14px; height: 14px; transition: transform .2s; }
 .fold.open svg { transform: rotate(90deg); }
-.empty { text-align: center; padding: 80px 0; color: var(--fg3); }
-.empty .k { display: inline-block; padding: 1px 7px; border-radius: 6px; background: var(--muted2); color: var(--fg2); font-size: 12.5px; font-weight: 600; }
+.empty { text-align: center; padding: 80px 0; color: var(--fg3); font-size: 13px; }
+.empty .k { font-weight: 500; color: var(--fg2); }
+
+/* Velox-wide icon rules: Lucide glyphs in one size (17 px box ≈ 13 px glyph),
+   pointer cursor on anything clickable, icons turn white on hover. */
+svg:not([width="0"]):not(.st) { width: 17px !important; height: 17px !important; }
+button:not(:disabled), [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="radio"],
+a[href], select, summary, label.ctx-item, .row[data-id], .rrow, .nrow:not(.head), .file, .ws, .agent, .repo { cursor: pointer; }
+:root:not([data-light]) button:hover:not(:disabled) svg:not(.st),
+:root:not([data-light]) [role="option"]:hover svg, :root:not([data-light]) [role="menuitem"]:hover svg { color: #fff !important; }
+:root[data-light] button:hover:not(:disabled) svg:not(.st) { color: var(--fg) !important; }
+.sections {display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:20px 0}
+.sections button {padding:7px 10px;border-radius:8px;color:var(--fg2);font-size:13px}
+.sections button:hover {background:var(--muted)}
+.sections button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+.sections + input + .section {margin-top:12px}
+.library-row {display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.library-row button:first-child {text-align:left;flex:1;min-width:0}
+.library-row span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px}
+.library-row .move,.sections select,.library-row input {background:var(--muted);max-width:145px;border:none;border-radius:8px;padding:6px 9px;color:var(--fg2);font:inherit;font-size:12px}
+.library-row .url {font-size:12px;color:var(--fg3)}
 </style>
 <div class="wrap">
   <div class="top">
-    <div class="grow"><h1>Read later</h1><p class="sub" id="count"></p></div>
+    <div class="grow"><h1>Library</h1><p class="sub" id="count"></p></div>
     <label class="find"><span data-i="search"></span><input id="q" placeholder="Filter" spellcheck="false"></label>
   </div>
+  <div id="sections" class="sections"></div>
+  <input hidden type="file" id="import" accept=".htm,.html,text/html">
   <div id="content" class="section"></div>
 </div>
 <script>
+let section = 'Read later', folder = '';
+document.getElementById('import').onchange = async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  if (file.size > 5000000) { document.getElementById('count').textContent='Choose an HTML file smaller than 5 MB'; return; }
+  const doc = document.createElement('template');
+  doc.innerHTML = await file.text();
+  const items = Array.from(doc.content.querySelectorAll('a[href]')).slice(0,5000).map(a=>({url:a.getAttribute('href'), title:a.textContent.trim(), folder:a.getAttribute('data-folder')||a.closest('dl')?.previousElementSibling?.closest('h3')?.textContent||''}));
+  post({kind:'import-favorites', items});
+};
 let S = null, showRead = false, filter = '';
 document.getElementById('q').addEventListener('input', e => { filter = e.target.value.trim().toLowerCase(); render(S); });
 function row(it) {
@@ -51,6 +84,33 @@ function render(st) {
   const total = st.items.filter(i => !i.read).length;
   document.getElementById('count').textContent = total ? total + (total === 1 ? ' thing to read' : ' things to read') : 'All caught up';
   const c = document.getElementById('content'); c.replaceChildren();
+  const sections = document.getElementById('sections');
+  sections.replaceChildren(...['Read later','Favorites','History'].map(name=>h('button',{'aria-pressed':section===name,onclick:()=>{section=name;render(S)}},name)));
+  if (section !== 'Read later') {
+    const saved = section === 'Favorites';
+    if (saved) sections.append(h('div',{style:'flex:1'}),h('button',{onclick:()=>document.getElementById('import').click()},'Import HTML'),h('button',{onclick:()=>post({kind:'export-favorites'})},'Export HTML'));
+    const folders = Array.from(new Set(Object.values(st.folders||{}))).sort();
+    if (!folders.includes(folder)) folder='';
+    if (saved && folders.length) {
+      const picker=h('select',{'aria-label':'Filter by folder',onchange:e=>{folder=e.target.value;render(S)}},h('option',{value:''},'All folders'),folders.map(f=>h('option',{value:f},f)));
+      picker.value=folder;
+      sections.append(picker);
+    }
+    const entries = (saved ? st.favorites.map(([url,title])=>({url,title})) : st.history).filter(it=>!saved||!folder||st.folders[it.url]===folder).filter(it=>(it.title+' '+it.url).toLowerCase().includes(filter));
+    document.getElementById('count').textContent = entries.length + (saved ? ' favorites' : ' recent pages');
+    for (const it of entries) c.append(h('div',{class:'library-row'},
+      h('button',{onclick:()=>post({kind:'open',url:it.url})},h('span',{},it.title||it.url),h('span',{class:'url'},it.url)),
+      saved ? h('button',{class:'move',title:'Move to folder',onclick:e=>{
+        const field=h('input',{placeholder:'Folder name',maxlength:'64',value:st.folders[it.url]||'','aria-label':'Folder name'});
+        const save=()=>post({kind:'move-favorite',url:it.url,folder:field.value});
+        field.onkeydown=ev=>{if(ev.key==='Enter')save();if(ev.key==='Escape')render(S)};
+        e.currentTarget.replaceWith(field,h('button',{onclick:save},'Save'));
+        field.focus();field.select();
+      }},st.folders[it.url]||'Move…'):null,
+      saved ? h('button',{class:'ibtn','aria-label':'Remove favorite',onclick:()=>post({kind:'remove-favorite',url:it.url})},icon('x')) : null));
+    if (!entries.length) c.append(h('div',{class:'none'},filter?'No matches':saved?'Use ⌥⌘D to save a favorite or import your bookmarks.':'No recent pages'));
+    return;
+  }
   if (!st.items.length) {
     c.append(h('div', { class: 'empty' }, h('div', {}, 'Nothing saved yet.'), h('div', { style: 'margin-top:6px' }, 'Press ', h('span', { class: 'k' }, '⌘D'), ' on any page to read it later — the tab closes, the page waits here.')));
     return;

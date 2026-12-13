@@ -3,8 +3,10 @@ use crate::t3_menu::{self, Status as T3Status};
 
 struct T3Launcher {
     menu: Option<t3_menu::Menu>,
+    cached: Vec<(i64,T3Panel)>,
     ready: bool,
     probe: Option<t3_live::Probe>,
+    probing: bool,
     generation: u64,
     origin: String,
     store_id: Option<String>,
@@ -29,8 +31,10 @@ impl Default for T3Launcher {
     fn default() -> Self {
         Self {
             menu: None,
+            cached: Vec::new(),
             ready: false,
             probe: None,
+            probing: false,
             generation: 0,
             origin: String::new(),
             store_id: None,
@@ -48,6 +52,7 @@ impl Default for T3Launcher {
 
 impl BrowserController {
     fn toggle_t3_menu(&mut self) {
+        self.hide_tab_preview();
         if self.config.current_space == "private" {
             self.show_toast("T3 Code is unavailable in private browsing");
             return;
@@ -56,8 +61,15 @@ impl BrowserController {
             self.close_t3_menu();
             return;
         }
-        let Some(button) = self.dock.launcher_button.clone() else {
-            return;
+        let button: Retained<NSView> = if let Some(anchor) = self
+            .dock
+            .launcher_button
+            .as_ref()
+            .filter(|_| !self.dock.panel.isHidden())
+        {
+            anchor.clone().into_super().into_super().into_super()
+        } else {
+            self.btn_ai.clone().into_super().into_super()
         };
         let created = self.t3_launcher.menu.is_none();
         let menu = self
@@ -71,8 +83,25 @@ impl BrowserController {
         );
         if created {
             menu.load();
+        } else {
+            self.focus_t3_menu();
+            self.render_t3_menu();
         }
         self.refresh_t3_menu();
+    }
+
+    fn focus_t3_menu(&self) {
+        if let Some(menu) = self
+            .t3_launcher
+            .menu
+            .as_ref()
+            .filter(|menu| menu.popover.isShown())
+        {
+            if let Some(window) = menu.view.window() {
+                let _ = window.makeFirstResponder(Some(&menu.view));
+            }
+            webview::run_js_void(&menu.view, "window.resetT3Search?.()");
+        }
     }
 
     fn t3_menu_is_shown(&self) -> bool {
@@ -83,15 +112,6 @@ impl BrowserController {
     }
 
     fn close_t3_menu(&mut self) {
-        self.t3_launcher.generation = self.t3_launcher.generation.wrapping_add(1);
-        if let Some(probe) = self.t3_launcher.probe.take() {
-            unsafe { probe.view.stopLoading() };
-        }
-        self.t3_launcher.threads.clear();
-        self.t3_launcher.store_id = None;
-        self.t3_launcher.environment.clear();
-        self.t3_launcher.environment_id.clear();
-        self.set_t3_menu_status(T3Status::Loading, None);
         if let Some(menu) = &self.t3_launcher.menu {
             menu.popover.close();
         }
@@ -110,8 +130,43 @@ impl BrowserController {
 
     fn render_t3_menu(&self) {
         let state = &self.t3_launcher;
-        if let Some(menu) = state.menu.as_ref().filter(|_| state.ready) {
+        if let Some(menu) = state
+            .menu
+            .as_ref()
+            .filter(|menu| state.ready && menu.popover.isShown())
+        {
+            let current = self.visible_chat_url();
+            let pins = self.t3_pins().into_iter().filter_map(|pin| {
+                let link = self.storage.t3_link(&pin.url).ok()?;
+                let local = link.url.origin().ascii_serialization()==state.origin && pin.environment_id==state.environment_id;
+                let mood = self.pin_mood(&pin);
+                let (shell, eyes) = crate::avatars::resolve(pin.id, &pin.icon).layers(mood);
+                Some(serde_json::json!({"pin":pin.id, "id":local.then_some(pin.thread_id.as_str()),
+                    "avatar":shell, "eyes":eyes, "mood":mood, "motion":crate::avatars::motion(), "activity":mood.label(),
+                    "title":pin.name(),"active":current.as_ref()==Some(&link.web_url()),
+                    "server":link.url.host_str()}))
+            }).collect();
             menu.render(&t3_menu::State {
+                workspace: self
+                    .config
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == self.config.current_space)
+                    .map_or("Workspace", |s| s.name.as_str()),
+                pins,
+                dark: self.palette.is_dark,
+                current: current
+                    .and_then(|url| {
+                        velox_core::t3::ThreadLink::parse(
+                            url.as_str(),
+                            std::slice::from_ref(&state.origin),
+                        )
+                    })
+                    .filter(|link| {
+                        link.environment_id == state.environment_id
+                            && link.url.origin().ascii_serialization() == state.origin
+                    })
+                    .map(|link| link.thread_id),
                 state: state.status,
                 threads: &state.threads,
                 environment: Some(if state.environment.is_empty() {
@@ -130,47 +185,55 @@ impl BrowserController {
     }
 
     fn refresh_t3_menu(&mut self) {
-        let state = &mut self.t3_launcher;
-        state.generation = state.generation.wrapping_add(1);
-        let generation = state.generation;
-        if let Some(probe) = state.probe.take() {
-            unsafe { probe.view.stopLoading() };
-        }
-        state.threads.clear();
-        state.store_id = None;
-        state.environment_id.clear();
-        state.environment.clear();
         let Ok(origin) = self.storage.t3_launcher_origin() else {
-            self.set_t3_menu_status(
-                T3Status::Error,
-                Some("Could not read the T3 launcher settings."),
-            );
+            self.set_t3_menu_status(T3Status::Error, Some("Could not read the T3 launcher settings."));
+            self.agents_updated();
             return;
         };
-        self.t3_launcher.origin = origin.clone();
+        let state = &mut self.t3_launcher;
+        if state.origin != origin {
+            state.status = T3Status::Loading;
+            state.generation = state.generation.wrapping_add(1);
+            state.probing = false;
+            state.probe = None;
+            state.threads.clear();
+            state.store_id = None;
+            state.environment_id.clear();
+            state.environment.clear();
+            state.origin = origin.clone();
+        }
+        if state.probing {
+            return;
+        }
         if origin == velox_core::t3::HOSTED_ORIGIN {
             self.set_t3_menu_status(
                 T3Status::Disconnected,
                 Some("Connect a local T3 server to list chats, or open the hosted T3 app."),
             );
+            self.agents_updated();
             return;
         }
-        self.set_t3_menu_status(T3Status::Loading, None);
-        let probe = self
-            .t3_launcher_store(&origin)
-            .ok()
-            .and_then(|(store_id, store)| {
-                let probe = t3_live::Probe::new(self.mtm, &origin, generation, &store)?;
-                Some((store_id, probe))
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        let reuse_document = state.status == T3Status::Ready;
+        if state.probe.is_none() {
+            let probe = self.t3_launcher_store(&origin).ok().and_then(|(id, store)| {
+                Some((id, t3_live::Probe::new(self.mtm, &origin, generation, &store)?))
             });
-        let Some((store_id, probe)) = probe else {
-            self.set_t3_menu_status(T3Status::Error, Some("Could not open the T3 session."));
-            return;
-        };
-        self.t3_launcher.store_id = Some(store_id);
-        self.t3_launcher.probe = Some(probe);
+            let Some((id, probe)) = probe else {
+                self.set_t3_menu_status(T3Status::Error, Some("Could not open the T3 session."));
+                self.agents_updated();
+                return;
+            };
+            self.t3_launcher.store_id = Some(id);
+            self.t3_launcher.probe = Some(probe);
+        }
+        self.t3_launcher.probing = true;
+        if self.t3_launcher.status != T3Status::Ready {
+            self.set_t3_menu_status(T3Status::Loading, None);
+        }
         if let Some(probe) = &self.t3_launcher.probe {
-            probe.load();
+            probe.refresh(generation, reuse_document);
         }
         schedule_t3(std::time::Duration::from_secs(24), move || {
             on_t3_probe_result(generation, Snapshot::Offline);
@@ -236,7 +299,9 @@ impl BrowserController {
         let request = crate::t3_panel::request(url).ok_or("Could not open the T3 link.")?;
         let (store_id, store) = self.t3_launcher_store(&origin)?;
         self.t3_launcher.composer = None;
+        self.workspace_ui.pending_draft = None;
         self.close_t3_menu();
+        self.park_pinned_chat(url);
         if self
             .t3_panel
             .as_ref()
@@ -296,40 +361,27 @@ impl BrowserController {
     }
 
     fn configure_t3_launcher(&mut self) {
-        if self.config.current_space == "private" || self.window.attachedSheet().is_some() {
+        if self.config.current_space == "private" || self.window.attachedSheet().is_some() || crate::dialog::is_open() {
             return;
         }
         let current = self.storage.t3_launcher_origin().unwrap_or_default();
         self.close_t3_menu();
-        let alert = objc2_app_kit::NSAlert::new(self.mtm);
-        alert.setMessageText(&NSString::from_str("Connect a T3 server"));
-        alert.setInformativeText(&NSString::from_str(
-            "Enter the local server address shown by T3 Code. Use the T3 pairing screen to sign in.",
-        ));
-        alert.addButtonWithTitle(&NSString::from_str("Connect"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        alert.addButtonWithTitle(&NSString::from_str("Use Hosted T3"));
-        let input = NSTextField::initWithFrame(
-            NSTextField::alloc(self.mtm),
-            CGRect::new(CGPoint::ZERO, CGSize::new(290.0, 24.0)),
-        );
-        input.setPlaceholderString(Some(&NSString::from_str("http://localhost:3773")));
-        if velox_core::t3::loopback_origin(&current).is_some() {
-            input.setStringValue(&NSString::from_str(&current));
-        }
-        alert.setAccessoryView(Some(&input));
-        let field = input.clone();
-        let completion = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
-            with_controller(|c| {
-                if response == objc2_app_kit::NSAlertFirstButtonReturn {
-                    c.connect_t3_launcher(&field.stringValue().to_string());
-                } else if response == objc2_app_kit::NSAlertThirdButtonReturn {
-                    c.connect_t3_launcher(velox_core::t3::HOSTED_ORIGIN);
+        let value = if velox_core::t3::loopback_origin(&current).is_some() { current } else { String::new() };
+        crate::dialog::Dialog::new("Connect a T3 server")
+            .body("Enter the local server address shown by T3 Code. Use the T3 pairing screen to sign in.")
+            .input(&value, "http://localhost:3773")
+            .require_input()
+            .primary("Connect")
+            .secondary("Use hosted T3")
+            .show(&self.window, &self.palette, |response| match response {
+                crate::dialog::Response::Primary(origin) => {
+                    with_controller(|c| c.connect_t3_launcher(&origin));
                 }
+                crate::dialog::Response::Secondary => {
+                    with_controller(|c| c.connect_t3_launcher(velox_core::t3::HOSTED_ORIGIN));
+                }
+                crate::dialog::Response::Cancel => {}
             });
-        });
-        alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&completion));
-        let _ = alert.window().makeFirstResponder(Some(&input));
     }
 
     fn connect_t3_launcher(&mut self, raw: &str) {
@@ -442,7 +494,7 @@ impl BrowserController {
         let pins = self.t3_pins();
         if !pins.is_empty() {
             let pin_menu = NSMenu::new(self.mtm);
-            let pins_item = item("Pinned in This Space", None, 0);
+            let pins_item = item("Pinned in This Workspace", None, 0);
             for pin in pins {
                 let shortcut = item(&pin.name(), None, 0);
                 let actions = NSMenu::new(self.mtm);
@@ -487,6 +539,7 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
         if matches!(message, Message::Ready) {
             c.t3_launcher.ready = true;
             c.render_t3_menu();
+            c.focus_t3_menu();
             return;
         }
         if !c.t3_launcher.ready || !c.t3_menu_is_shown() || c.config.current_space == "private" {
@@ -494,6 +547,14 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
         }
         match message {
             Message::Ready => {}
+            Message::Close => c.close_t3_menu(),
+            Message::OpenPin { id } => {
+                if c.t3_pins().iter().any(|pin| pin.id == id) {
+                    c.close_t3_menu();
+                    c.open_t3_pin(id);
+                }
+            }
+            Message::Unpin { id } => c.unpin_t3(id),
             Message::Refresh => c.refresh_t3_menu(),
             Message::NewChat => c.new_t3_chat(),
             Message::Connect { url: Some(url) } => c.connect_t3_launcher(&url),
@@ -525,7 +586,10 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
             }
             Message::OpenThread { id } => {
                 if let Some(url) = c.t3_menu_thread(&id) {
-                    if let Err(message) = c.load_t3_launcher_panel(&url) {
+                    if c.visible_chat_url().as_ref() == Some(&url) && c.continuity.chat.is_some() {
+                        c.close_t3_menu();
+                        c.return_chat();
+                    } else if let Err(message) = c.load_t3_launcher_panel(&url) {
                         c.show_toast(&message);
                     }
                 }
@@ -544,9 +608,15 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
                             )
                         });
                 if result.is_ok() {
-                    c.update_t3_dock_context_menu();
-                    c.render_inspector();
-                    c.show_toast("T3 thread pinned to this Space");
+                    if let Some(thread) = c.t3_launcher.threads.iter().find(|t| t.id == id) {
+                        let _ = c.storage.set_t3_pin_title(
+                            &c.config.current_space,
+                            url.as_str(),
+                            &thread.title,
+                        );
+                    }
+                    c.refresh_chat_pins();
+                    c.show_toast("Pinned to the dock");
                 } else {
                     c.show_toast("Could not pin the T3 thread");
                 }
@@ -557,7 +627,7 @@ pub fn on_t3_menu_message(view: &WKWebView, message: t3_menu::Message) {
 
 pub fn on_t3_probe_result(generation: u64, snapshot: Snapshot) {
     with_controller(|c| {
-        if c.t3_launcher.generation != generation || c.t3_launcher.probe.is_none() {
+        if c.t3_launcher.generation != generation || !c.t3_launcher.probing {
             return;
         }
         // WebKit can invoke this from its own delegate. Defer releasing that delegate.
@@ -570,9 +640,13 @@ pub fn on_t3_probe_result(generation: u64, snapshot: Snapshot) {
 fn finish_t3_probe(generation: u64, snapshot: Snapshot) {
     with_controller(|c| {
         if c.t3_launcher.generation != generation
-            || c.t3_launcher.probe.take().is_none()
-            || !c.t3_menu_is_shown()
-            || c.config.current_space == "private"
+            || !c.t3_launcher.probing
+        {
+            return;
+        }
+        c.t3_launcher.probing = false;
+        if c.config.current_space == "private"
+            || c.storage.t3_launcher_origin().ok().as_deref() != Some(&c.t3_launcher.origin)
         {
             return;
         }
@@ -614,11 +688,14 @@ fn finish_t3_probe(generation: u64, snapshot: Snapshot) {
             Snapshot::Unsupported => (
                 T3Status::Error,
                 Some(
-                    "Direct chat listing requires T3 Code v0.1.13 or v0.1.14. Open T3 to use its official app.",
+                    "Direct chat listing requires T3 Code v0.1.13, v0.1.14 or v0.1.16. Open T3 to use its official app.",
                 ),
             ),
         };
-        c.set_t3_menu_status(status, message);
+        // Publish the snapshot once, after inbox unread flags and bot expressions agree.
+        c.t3_launcher.status = status;
+        c.t3_launcher.message = message;
+        c.agents_updated();
     });
 }
 
@@ -650,6 +727,17 @@ fn on_t3_composer_result(generation: u64, result: t3_live::ComposerResult) {
 
 pub fn on_t3_client_loaded(view: &WKWebView, navigation: &objc2_web_kit::WKNavigation) {
     with_controller(|c| {
+        if c.t3_panel.as_ref().is_some_and(|panel| std::ptr::eq(view, &*panel.panel.web_view)) {
+            c.sync_chat_pin();
+            c.refresh_t3_branch();
+            c.mark_displayed_agent_read();
+            let draft = c.workspace_ui.pending_draft.as_ref()
+                .filter(|draft| draft.navigation.as_deref().is_some_and(|expected|std::ptr::eq(navigation,expected)))
+                .map(|draft| draft.id);
+            if let Some(id) = draft {
+                c.try_handoff_draft(id);
+            }
+        }
         let Some(composer) = c.t3_launcher.composer.as_ref() else {
             return;
         };
@@ -662,5 +750,22 @@ pub fn on_t3_client_loaded(view: &WKWebView, navigation: &objc2_web_kit::WKNavig
             return;
         }
         c.try_t3_composer(composer.generation);
+    });
+}
+
+
+pub fn on_t3_thread_url_changed(view: &WKWebView) {
+    with_controller(|c| {
+        if c.t3_panel.as_ref().is_some_and(|panel| std::ptr::eq(view, &*panel.panel.web_view)) {
+            c.sync_chat_pin();
+            c.refresh_t3_branch();
+            c.mark_displayed_agent_read();
+            if let Some(draft) = c.workspace_ui.pending_draft.as_ref() {
+                let active_url = unsafe { view.URL() }.and_then(|url| url.absoluteString());
+                if !active_url.is_some_and(|url| url.to_string() == draft.url.as_str()) {
+                    c.fail_handoff_draft(draft.id);
+                }
+            }
+        }
     });
 }

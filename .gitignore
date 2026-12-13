@@ -3,3 +3,32 @@
 .DS_Store
 __pycache__/
 *.pyc
+
+# Local credentials, signing files and browser profiles
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+*.keychain*
+*.mobileprovision
+*.provisionprofile
+*.sqlite*
+*.db
+*.sock
+*.dmg
+*.app/
+*.xcarchive/
+*.dSYM/
+*.log
+/VeloxBrowser/
+/config.toml
+/velox-browser/examples/*_scratch.rs
+
+# Internal working notes and historical UI inventories
+/docs/browser-ux-audit.md
+/docs/popups-inventory.md
+/docs/roadmap-agent-first.md

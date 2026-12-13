@@ -12,7 +12,6 @@ use objc2_web_kit::{
     WKWindowFeatures,
 };
 use std::cell::{Cell, OnceCell, RefCell};
-use std::ptr::NonNull;
 use velox_core::config::VeloxConfig;
 use velox_core::focus_mods::{build_universal_user_script, privacy_content_rules_json};
 
@@ -147,6 +146,7 @@ define_class!(
                 }
                 self.ivars().pending_headers.borrow_mut().take();
                 crate::app::on_inspector_navigation(&self.ivars().tab_id.borrow());
+                crate::app::on_preview_navigation(&self.ivars().tab_id.borrow());
             }
         }
 
@@ -160,6 +160,7 @@ define_class!(
                 self.ivars().pending_headers.borrow_mut().take();
                 self.ivars().main_frame_headers.borrow_mut().take();
                 crate::app::on_inspector_navigation(&self.ivars().tab_id.borrow());
+                crate::app::on_preview_navigation(&self.ivars().tab_id.borrow());
             }
         }
 
@@ -205,13 +206,19 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
-        fn action_became_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
-            crate::downloads::track(MainThreadMarker::new().expect("main"), download);
+        fn action_became_download(&self, web_view: &WKWebView, _action: &WKNavigationAction, download: &WKDownload) {
+            if !self.ivars().is_popup && unsafe { web_view.configuration().websiteDataStore().isPersistent() } {
+                crate::app::agent_control::observe_agent_download(&self.ivars().tab_id.borrow(), download);
+            }
+            crate::downloads::track(MainThreadMarker::new().expect("main"), download, unsafe {web_view.configuration().websiteDataStore().isPersistent()});
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
-        fn response_became_download(&self, _web_view: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
-            crate::downloads::track(MainThreadMarker::new().expect("main"), download);
+        fn response_became_download(&self, web_view: &WKWebView, _response: &WKNavigationResponse, download: &WKDownload) {
+            if !self.ivars().is_popup && unsafe { web_view.configuration().websiteDataStore().isPersistent() } {
+                crate::app::agent_control::observe_agent_download(&self.ivars().tab_id.borrow(), download);
+            }
+            crate::downloads::track(MainThreadMarker::new().expect("main"), download, unsafe {web_view.configuration().websiteDataStore().isPersistent()});
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
@@ -285,6 +292,39 @@ define_class!(
         }
     }
 
+    impl VeloxWebDelegate {
+        // WebKit's macOS SPI supplies the normal page menu before showing it.
+        #[unsafe(method(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:))]
+        fn page_context_menu(
+            &self,
+            view: &WKWebView,
+            menu: &objc2_app_kit::NSMenu,
+            _element: &objc2::runtime::AnyObject,
+            _info: Option<&objc2::runtime::AnyObject>,
+            completion: &block2::DynBlock<dyn Fn(*mut objc2_app_kit::NSMenu)>,
+        ) {
+            let tab_id = self.ivars().tab_id.borrow();
+            if !self.ivars().is_popup && crate::app::page_can_handoff(&tab_id, view) {
+                let item = unsafe {
+                    objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+                        self.mtm().alloc(), &NSString::from_str("Send to agent…"),
+                        Some(objc2::sel!(veloxSendPageToAgent:)), &NSString::from_str(""),
+                    )
+                };
+                unsafe { item.setTarget(Some(self)) };
+                item.setImage(crate::icons::icon("send", 17.0).as_deref());
+                menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(self.mtm()));
+                menu.addItem(&item);
+            }
+            completion.call((std::ptr::from_ref(menu).cast_mut(),));
+        }
+
+        #[unsafe(method(veloxSendPageToAgent:))]
+        fn send_page_to_agent(&self, _sender: Option<&objc2_app_kit::NSMenuItem>) {
+            crate::app::open_page_handoff(&self.ivars().tab_id.borrow());
+        }
+    }
+
     unsafe impl WKUIDelegate for VeloxWebDelegate {
         /// First-class OAuth popup support!
         /// Preserves WebKit's exact `configuration` (sharing cookies, session, and `window.opener`
@@ -349,11 +389,17 @@ define_class!(
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
         fn open_panel(
             &self,
-            _web_view: &WKWebView,
+            web_view: &WKWebView,
             parameters: &WKOpenPanelParameters,
-            _frame: &WKFrameInfo,
+            frame: &WKFrameInfo,
             completion_handler: &block2::DynBlock<dyn Fn(*mut objc2_foundation::NSArray<NSURL>)>,
         ) {
+            if !self.ivars().is_popup && crate::app::agent_control::complete_agent_upload(
+                &self.ivars().tab_id.borrow(), web_view, self.document_generation(),
+                unsafe { frame.isMainFrame() }, completion_handler,
+            ) {
+                return;
+            }
             let multiple = unsafe { parameters.allowsMultipleSelection() };
             let dirs = unsafe { parameters.allowsDirectories() };
             crate::app::run_open_panel(multiple, dirs, completion_handler.copy());
@@ -396,10 +442,15 @@ fn frame_host(frame: &WKFrameInfo) -> String {
     unsafe { frame.securityOrigin().host() }.to_string()
 }
 
+fn next_document_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl VeloxWebDelegate {
     fn advance_document_generation(&self) {
-        let generation = &self.ivars().document_generation;
-        generation.set(generation.get().wrapping_add(1));
+        self.ivars().document_generation.set(next_document_generation());
     }
 
     pub fn document_generation(&self) -> u64 {
@@ -427,7 +478,7 @@ impl VeloxWebDelegate {
             is_popup,
             pending_headers: RefCell::new(None),
             main_frame_headers: RefCell::new(None),
-            document_generation: Cell::new(0),
+            document_generation: Cell::new(next_document_generation()),
             inspector_picker: OnceCell::new(),
             popup_content: OnceCell::new(),
         });
@@ -539,31 +590,63 @@ fn tab_content_controller(
     }
 }
 
-/// Compiles Velox's privacy/tracker blocking `WKContentRuleList` asynchronously once at startup.
+/// WebKit persists compiled rule lists by identifier. Hash the exact rule bytes so
+/// changing rules invalidates the cache, even when the file size stays the same.
+fn rule_list_key(prefix: &str, json: &str) -> String {
+    unsafe extern "C" {
+        fn CC_SHA256(data: *const u8, len: u32, digest: *mut u8) -> *mut u8;
+    }
+
+    use std::fmt::Write as _;
+    let mut digest = [0u8; 32];
+    unsafe { CC_SHA256(json.as_ptr(), json.len().try_into().expect("rule list larger than 4 GiB"), digest.as_mut_ptr()) };
+    let mut id = prefix.to_string();
+    for byte in digest {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
+fn cached_rule_list(
+    mtm: MainThreadMarker,
+    id: String,
+    json: String,
+    on_ready: impl Fn(Retained<WKContentRuleList>) + 'static,
+) {
+    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
+    let id = NSString::from_str(&id);
+    let compile_id = id.clone();
+    let compiler = store.clone();
+    let on_ready = std::rc::Rc::new(on_ready);
+    let lookup = RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut NSError| {
+        if let Some(list) = unsafe { Retained::retain(list) } {
+            on_ready(list);
+            return;
+        }
+        let on_ready = on_ready.clone();
+        let compiled = RcBlock::new(move |list: *mut WKContentRuleList, _err: *mut NSError| {
+            if let Some(list) = unsafe { Retained::retain(list) } {
+                on_ready(list);
+            }
+        });
+        unsafe {
+            compiler.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                Some(&compile_id),
+                Some(&NSString::from_str(&json)),
+                Some(&compiled),
+            );
+        }
+    });
+    unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&id), Some(&lookup)) };
+}
+
 pub fn compile_privacy_rules(
     mtm: MainThreadMarker,
     on_ready: impl Fn(Retained<WKContentRuleList>) + 'static,
 ) {
-    unsafe {
-        let Some(store) = WKContentRuleListStore::defaultStore(mtm) else {
-            return;
-        };
-        let id = NSString::from_str("velox-privacy-trackers-v1");
-        let json = NSString::from_str(&privacy_content_rules_json());
-        let block = RcBlock::new(move |list_ptr: *mut WKContentRuleList, _err: *mut NSError| {
-            if let Some(nn) = NonNull::new(list_ptr) {
-                let retained = Retained::retain(nn.as_ptr());
-                if let Some(r) = retained {
-                    on_ready(r);
-                }
-            }
-        });
-        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-            Some(&id),
-            Some(&json),
-            Some(&block),
-        );
-    }
+    let json = privacy_content_rules_json();
+    let key = rule_list_key("velox-privacy-", &json);
+    cached_rule_list(mtm, key, json, on_ready);
 }
 
 /// Evaluates arbitrary JavaScript inside a `WKWebView` and delivers a JSON-serialized string result.
@@ -654,37 +737,77 @@ fn blocklist_path() -> Option<std::path::PathBuf> {
     .find(|p| p.exists())
 }
 
-/// Ad & tracker blocklist as a native WebKit content-rule list. The compiled list is cached by
-/// WebKit on disk, so only the very first launch (or a new list) pays the compile cost.
-pub fn load_blocklist(mtm: MainThreadMarker, on_ready: impl Fn(Retained<WKContentRuleList>) + 'static) {
-    let Some(path) = blocklist_path() else { return };
-    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let id = NSString::from_str(&format!("velox-blocklist-{size}"));
-    let Some(store) = (unsafe { WKContentRuleListStore::defaultStore(mtm) }) else { return };
-    let on_ready = std::rc::Rc::new(on_ready);
-    let store2 = store.clone();
-    let id2 = id.clone();
-    let lookup = RcBlock::new(move |list_ptr: *mut WKContentRuleList, _err: *mut NSError| {
-        if let Some(r) = NonNull::new(list_ptr).and_then(|nn| unsafe { Retained::retain(nn.as_ptr()) }) {
-            on_ready(r);
-            return;
-        }
-        // Not cached yet: compile from the JSON file (off the main thread inside WebKit)
-        let Ok(json) = std::fs::read_to_string(&path) else { return };
-        let ns_json = NSString::from_str(&json);
-        let cb = on_ready.clone();
-        let compiled = RcBlock::new(move |list_ptr: *mut WKContentRuleList, _err: *mut NSError| {
-            if let Some(r) = NonNull::new(list_ptr).and_then(|nn| unsafe { Retained::retain(nn.as_ptr()) }) {
-                cb(r);
-            }
+/// Read and hash the source list on a worker; WebKit builds a compiled entry on a cache miss.
+pub fn load_blocklist(on_ready: impl Fn(Retained<WKContentRuleList>) + Send + 'static) {
+    std::thread::spawn(move || {
+        let Some(path) = blocklist_path() else { return };
+        let Ok(json) = std::fs::read_to_string(path) else { return };
+        let key = rule_list_key("velox-blocklist-", &json);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("main queue");
+            cached_rule_list(mtm, key, json, on_ready);
         });
-        unsafe {
-            store2.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(&id2),
-                Some(&ns_json),
-                Some(&compiled),
-            );
-        }
     });
-    unsafe { store.lookUpContentRuleListForIdentifier_completionHandler(Some(&id), Some(&lookup)) };
+}
+
+/// Collects WebKit's own process identifiers. The pool lists include cached or detached
+/// helpers; per-view SPI also covers systems without the global pool lists.
+pub fn process_ids(views: impl IntoIterator<Item = Retained<WKWebView>>) -> std::collections::HashSet<i32> {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSArray;
+    let mut ids = std::collections::HashSet::new();
+    if let Some(pool) = AnyClass::get(c"WKProcessPool") {
+        for selector in [objc2::sel!(_networkingProcessInfo), objc2::sel!(_webContentProcessInfo)] {
+            if unsafe { msg_send![pool, respondsToSelector: selector] } {
+                let info: Option<Retained<NSArray<AnyObject>>> =
+                    if selector == objc2::sel!(_networkingProcessInfo) {
+                        unsafe { msg_send![pool, _networkingProcessInfo] }
+                    } else {
+                        unsafe { msg_send![pool, _webContentProcessInfo] }
+                    };
+                for process in info.iter().flat_map(|list| list.iter()) {
+                    let pid: i32 = unsafe { msg_send![&*process, pid] };
+                    ids.insert(pid);
+                }
+            }
+        }
+        if unsafe { msg_send![pool, respondsToSelector: objc2::sel!(_gpuProcessInfo)] } {
+            let gpu: Option<Retained<AnyObject>> = unsafe { msg_send![pool, _gpuProcessInfo] };
+            if let Some(gpu) = gpu {
+                ids.insert(unsafe { msg_send![&*gpu, pid] });
+            }
+        }
+    }
+    for view in views {
+        if let Some(pid) = web_process_id(&view) {
+            ids.insert(pid);
+        }
+        let store = unsafe { view.configuration().websiteDataStore() };
+        if unsafe { msg_send![&*store, respondsToSelector: objc2::sel!(_networkProcessExists)] }
+            && unsafe { msg_send![&*store, _networkProcessExists] }
+        {
+            ids.insert(unsafe { msg_send![&*store, _networkProcessIdentifier] });
+        }
+        if unsafe { msg_send![&*view, respondsToSelector: objc2::sel!(_gpuProcessIdentifier)] } {
+            ids.insert(unsafe { msg_send![&*view, _gpuProcessIdentifier] });
+        }
+    }
+    ids.retain(|pid| *pid > 0);
+    ids
+}
+
+/// Check WebKit's current audio state as well as the controller's polled media state.
+pub fn is_playing_audio(view: &WKWebView) -> bool {
+    unsafe {
+        let available: bool = msg_send![view, respondsToSelector: objc2::sel!(_isPlayingAudio)];
+        available && msg_send![view, _isPlayingAudio]
+    }
+}
+
+pub fn web_process_id(view: &WKWebView) -> Option<i32> {
+    if unsafe { msg_send![view, respondsToSelector: objc2::sel!(_webProcessIdentifier)] } {
+        let pid: i32 = unsafe { msg_send![view, _webProcessIdentifier] };
+        return (pid > 0).then_some(pid);
+    }
+    None
 }

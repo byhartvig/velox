@@ -118,21 +118,73 @@ pub fn resolve_binary(bin: &str) -> Option<PathBuf> {
     None
 }
 
-fn quick_version(path: &Path) -> String {
-    Command::new(path)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .map(|s| s.lines().next().unwrap_or("").trim().to_string())
-        .unwrap_or_default()
+fn quick_version(path: &Path, discovery_deadline: Instant) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_PROBE: AtomicU64 = AtomicU64::new(0);
+    let deadline = discovery_deadline.min(Instant::now() + Duration::from_millis(750));
+    if deadline <= Instant::now() {
+        return String::new();
+    }
+
+    // A temp file avoids a blocking pipe read if a CLI launches a child or writes too much.
+    let output_path = std::env::temp_dir().join(format!(
+        "velox-cli-{}-{}",
+        std::process::id(),
+        NEXT_PROBE.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let Ok(mut output) = options.open(&output_path) else { return String::new() };
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&output_path);
+    let result = (|| {
+        let mut child = Command::new(path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(output.try_clone().ok()?))
+            .stderr(Stdio::null())
+            .spawn().ok()?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+        output.seek(SeekFrom::Start(0)).ok()?;
+        let mut bytes = Vec::new();
+        (&mut output).take(4096).read_to_end(&mut bytes).ok()?;
+        Some(String::from_utf8_lossy(&bytes).lines().next().unwrap_or("").trim().to_string())
+    })().unwrap_or_default();
+    #[cfg(not(unix))]
+    {
+        drop(output);
+        let _ = std::fs::remove_file(output_path);
+    }
+    result
 }
 
-/// Auto-discovers all installed AI CLIs on this Mac (plus any user custom CLIs).
+/// Auto-discovers all installed AI CLIs and probes their versions within a shared time budget.
 pub fn discover_ai_clis(cfg: &AiConfig) -> Vec<DiscoveredAiCli> {
+    find_ai_clis(cfg, true)
+}
+
+fn find_ai_clis(cfg: &AiConfig, probe_versions: bool) -> Vec<DiscoveredAiCli> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let version = |path: &Path| {
+        if probe_versions { quick_version(path, deadline) } else { String::new() }
+    };
     let mut found = Vec::new();
     for spec in BUILTIN_CLIS {
         if let Some(path) = resolve_binary(spec.binary) {
@@ -140,7 +192,7 @@ pub fn discover_ai_clis(cfg: &AiConfig) -> Vec<DiscoveredAiCli> {
                 id: spec.id.to_string(),
                 name: spec.name.to_string(),
                 binary_path: path.to_string_lossy().to_string(),
-                version: quick_version(&path),
+                version: version(&path),
                 is_custom: false,
             });
         }
@@ -151,9 +203,20 @@ pub fn discover_ai_clis(cfg: &AiConfig) -> Vec<DiscoveredAiCli> {
                 id: custom.id.clone(),
                 name: custom.name.clone(),
                 binary_path: path.to_string_lossy().to_string(),
-                version: quick_version(&path),
+                version: version(&path),
                 is_custom: true,
             });
+        }
+    }
+    for api in &cfg.providers {
+        if api.validate().is_ok() {
+            for model in std::iter::once(&api.model).chain(&api.additional) {
+                let id = if model == &api.model { format!("api-{}",api.id) } else { format!("api-{}:{model}",api.id) };
+                found.push(DiscoveredAiCli {
+                    id, name: format!("{} · {model}",api.name()),
+                    binary_path:String::new(), version:model.clone(),is_custom:true,
+                });
+            }
         }
     }
     found
@@ -169,7 +232,13 @@ pub fn build_prompt_with_context(
     };
     let mut prompt = String::new();
     prompt.push_str("You are assisting inside Velox Browser on macOS. Be concise, accurate, and directly answer the user's request based on the current browser tab.\n\n");
-    prompt.push_str(&format!("Current URL: {}\n", page.url));
+    if let Ok(mut url) = url::Url::parse(&page.url) {
+        if matches!(url.scheme(),"http"|"https") {
+            let _=url.set_username("");let _=url.set_password(None);
+            url.set_query(None);url.set_fragment(None);
+            prompt.push_str(&format!("Current URL: {url}\n"));
+        }
+    }
     if !page.title.trim().is_empty() {
         prompt.push_str(&format!("Page Title: {}\n", page.title));
     }
@@ -217,7 +286,17 @@ pub fn run_ai_cli_cancellable(
     cfg: &AiConfig,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<AiCliResponse, String> {
-    let available = discover_ai_clis(cfg);
+    if let Some(id) = cli_id.strip_prefix("api-") {
+        let (id,variant) = id.split_once(':').map_or((id,None),|(id,v)|(id,Some(v)));
+        let mut api = cfg.providers.iter().find(|p|p.id==id).ok_or("Provider disconnected. Choose another assistant.")?.clone();
+        if let Some(model)=variant {
+            if !api.additional.iter().any(|name|name==model){return Err("This model is no longer saved.".into());}
+            api.model=model.into();
+        }
+        let prompt = if cfg.include_page_text { build_prompt_with_context(user_prompt,ctx,cfg.max_context_chars) } else { user_prompt.to_owned() };
+        return api.run(&prompt,cfg.timeout_secs,cancel).map(|response|AiCliResponse{cli_id:cli_id.into(),..response});
+    }
+    let available = find_ai_clis(cfg, false);
     if available.is_empty() {
         return Err(
             "No supported AI CLI found on this Mac (checked claude, codex, opencode, agy, gemini, ollama, llm)."
@@ -228,8 +307,7 @@ pub fn run_ai_cli_cancellable(
     let chosen = available
         .iter()
         .find(|c| c.id == cli_id)
-        .or_else(|| available.iter().find(|c| c.id == cfg.preferred_cli))
-        .unwrap_or(&available[0]);
+        .ok_or("Selected assistant is unavailable. Choose another in AI Providers.")?;
 
     let full_prompt = if cfg.include_page_text {
         build_prompt_with_context(user_prompt, ctx, cfg.max_context_chars)
@@ -370,10 +448,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn discovers_installed_macos_clis() {
-        let clis = discover_ai_clis(&AiConfig::default());
-        // On this Mac at least claude/codex/opencode/agy are installed
-        assert!(!clis.is_empty());
+    fn discovers_configured_cli_without_installed_providers() {
+        let path = std::env::current_exe().unwrap();
+        let mut cfg = AiConfig::default();
+        cfg.custom_clis.push(CustomAiCli {
+            id: "fixture".into(),
+            name: "Test provider".into(),
+            binary: path.to_string_lossy().into_owned(),
+            args: vec![],
+        });
+        let clis = find_ai_clis(&cfg, false);
+        let fixture = clis.iter().find(|cli| cli.id == "fixture").unwrap();
+        assert!(fixture.is_custom);
+        assert_eq!(Path::new(&fixture.binary_path), path);
     }
 
     #[test]

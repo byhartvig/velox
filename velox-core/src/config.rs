@@ -207,11 +207,13 @@ impl Default for AppearanceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryConfig {
-    /// Automatically hibernate inactive tabs after N seconds (0 = disabled)
+    /// Physical footprint budget for Velox and its WebKit processes, in GiB.
+    pub budget_gib: u64,
+    /// Legacy setting retained for older versions.
     pub auto_hibernate_secs: u64,
-    /// Maximum live WKWebView instances kept in RAM at once (inactive oldest hibernate first)
+    /// Legacy setting retained for older versions.
     pub max_active_webviews: usize,
-    /// Keep restored tabs from previous session hibernated until clicked
+    /// Legacy setting retained for older versions.
     pub restore_tabs_hibernated: bool,
     /// Enable WebKit WKContentRuleList tracker/ad blocking to save RAM & network
     pub content_blocking_enabled: bool,
@@ -228,6 +230,7 @@ pub struct MemoryConfig {
 impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
+            budget_gib: 12,
             auto_hibernate_secs: 180,
             max_active_webviews: 3,
             restore_tabs_hibernated: true,
@@ -376,6 +379,11 @@ pub struct CustomAiCli {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
+    pub providers: Vec<crate::providers::Connection>,
+    pub routes: std::collections::BTreeMap<String,String>,
+    pub auto_summary: bool,
+    pub usage_enabled: bool,
+    pub check_updates: bool,
     /// Preferred CLI id (e.g. "claude", "codex", "opencode", "agy", or custom id)
     pub preferred_cli: String,
     pub include_page_text: bool,
@@ -387,8 +395,13 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
+            providers: Vec::new(),
+            routes: Default::default(),
+            auto_summary: false,
+            usage_enabled: false,
+            check_updates: false,
             preferred_cli: "claude".to_string(),
-            include_page_text: true,
+            include_page_text: false,
             max_context_chars: 12_000,
             timeout_secs: 90,
             custom_clis: Vec::new(),
@@ -411,6 +424,38 @@ pub struct VeloxConfig {
     pub privacy: PrivacyConfig,
     pub focus_mods: FocusModsConfig,
     pub ai: AiConfig,
+    /// Local development tasks explicitly registered for a workspace checkout.
+    pub dev_tasks: Vec<DevTaskConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct DevTaskConfig {
+    pub workspace: String,
+    pub checkout: String,
+    pub label: String,
+    pub command: String,
+    /// Path within the checkout. Empty means the checkout root.
+    pub cwd: String,
+    pub port: u16,
+    /// Names inherited from Velox's environment. Values are never serialized here.
+    pub env_names: Vec<String>,
+    pub capture_errors: bool,
+}
+
+impl Default for DevTaskConfig {
+    fn default() -> Self {
+        Self {
+            workspace: String::new(),
+            checkout: String::new(),
+            label: "Local preview".into(),
+            command: String::new(),
+            cwd: String::new(),
+            port: 3000,
+            env_names: Vec::new(),
+            capture_errors: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -424,6 +469,9 @@ pub struct SpaceConfig {
     /// Notes the assistant gets with every question in this space (project, stack, tone…)
     #[serde(default)]
     pub ai_context: String,
+    /// True when the user picked `icon` (a Lucide name); otherwise the space shows its initial.
+    #[serde(default)]
+    pub icon_custom: bool,
     /// The project this space is about: a GitHub repo and its local checkout.
     #[serde(default)]
     pub repo: SpaceRepo,
@@ -461,6 +509,7 @@ pub fn default_spaces() -> Vec<SpaceConfig> {
         color: "#0066FF".into(),
         icon: "house".into(),
         ai_context: String::new(),
+        icon_custom: false,
         repo: SpaceRepo::default(),
     }]
 }
@@ -477,6 +526,7 @@ impl Default for VeloxConfig {
             privacy: PrivacyConfig::default(),
             focus_mods: FocusModsConfig::default(),
             ai: AiConfig::default(),
+            dev_tasks: Vec::new(),
         }
     }
 }

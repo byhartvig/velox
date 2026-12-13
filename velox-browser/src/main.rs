@@ -1,7 +1,10 @@
 #![recursion_limit = "512"]
+mod agent_overlay;
 mod ai_drawer;
 mod anim;
 mod app;
+mod avatars;
+mod dialog;
 mod dock;
 mod media;
 mod mini_player;
@@ -9,11 +12,18 @@ mod passwords;
 mod downloads;
 mod overlays;
 mod changes;
+mod dev_preview;
+mod pty;
+mod terminal;
+mod code_viewer;
+mod files;
 mod command_bar;
 mod group_editor;
 mod history_panel;
+mod hover;
 mod icons;
 mod inspector;
+mod notifications;
 mod ipc_server;
 mod review_diagnostics;
 mod review_ipc;
@@ -27,11 +37,15 @@ mod fetcher;
 mod t3_panel;
 mod t3_live;
 mod t3_menu;
+mod split_divider;
 mod tab_chip;
 mod tab_switcher;
 mod theme;
 mod webview;
+mod perf;
+mod workspaces;
 
 fn main() {
+    perf::event("startup", format_args!(""));
     app::run_browser();
 }

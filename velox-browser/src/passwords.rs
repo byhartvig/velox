@@ -133,6 +133,7 @@ define_class!(
                 let origin = message.frameInfo().securityOrigin();
                 let host = origin.host().to_string();
                 if origin.protocol().to_string() == "velox" {
+                    if !message.frameInfo().isMainFrame() { return; }
                     // Only our own velox://settings page can reach the settings bridge
                     if let Some(wv) = message.webView() {
                         match host.as_str() {

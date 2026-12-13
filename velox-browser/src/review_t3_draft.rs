@@ -99,11 +99,23 @@ function draftText() {
     return normalize(lines.join('\n'));
 }
 
+function attach(result) {
+    if (!png) return result;
+    if (!matchesDestination() || Date.now() >= expiresAt || !editor.isConnected) return 'destinationChanged';
+    try {
+        const bytes = Uint8Array.from(atob(png), ch => ch.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], 'velox-element.png', {type:'image/png'}));
+        const paste = new ClipboardEvent('paste', {clipboardData:transfer, bubbles:true, cancelable:true});
+        if (paste.clipboardData?.files.length !== 1) return 'imageRejected';
+        return editor.dispatchEvent(paste) ? 'imageRejected' : result;
+    } catch { return 'imageRejected'; }
+}
 const before = draftText();
 const normalizedReceipt = normalize(receipt);
 const separator = '\n\n';
 if ((separator + before + separator).includes(separator + normalizedReceipt + separator)) {
-    return 'alreadyPresent';
+    return attach('alreadyPresent');
 }
 
 const selection = document.getSelection();
@@ -125,7 +137,7 @@ if (Date.now() >= expiresAt) return 'unavailable';
 document.execCommand('insertText', false, prefix + receipt);
 if (!matchesDestination()) return 'destinationChanged';
 return editor.isConnected && draftText() === before + prefix + normalizedReceipt
-    ? 'inserted'
+    ? attach('inserted')
     : 'unavailable';
 "#;
 
@@ -134,6 +146,7 @@ pub enum DraftResult {
     Bound,
     Inserted,
     AlreadyPresent,
+    ImageRejected,
     /// The composer is missing or hidden. The caller may retry for the same thread.
     Waiting,
     DestinationChanged,
@@ -148,6 +161,7 @@ pub fn stage(
     url: &url::Url,
     expires_at: i64,
     receipt: Option<&str>,
+    png: Option<&str>,
     callback: impl Fn(DraftResult) + 'static,
 ) {
     let origin = url.origin().ascii_serialization();
@@ -173,13 +187,14 @@ pub fn stage(
         url.as_str(),
         expires_at,
         receipt,
+        png.unwrap_or_default(),
         Some(callback),
     );
 }
 
 /// Retire the isolated-world binding without reloading the pane or touching its draft.
 pub fn clear(view: &WKWebView, mtm: MainThreadMarker, key: uuid::Uuid) {
-    evaluate(view, mtm, key, "clear", "", 0, "", None::<fn(DraftResult)>);
+    evaluate(view, mtm, key, "clear", "", 0, "", "", None::<fn(DraftResult)>);
 }
 
 fn evaluate(
@@ -190,6 +205,7 @@ fn evaluate(
     url: &str,
     expires_at: i64,
     receipt: &str,
+    png: &str,
     callback: Option<impl Fn(DraftResult) + 'static>,
 ) {
     let operation = NSString::from_str(operation);
@@ -197,6 +213,7 @@ fn evaluate(
     let url = NSString::from_str(url);
     let expires_at = NSNumber::new_i64(expires_at);
     let receipt = NSString::from_str(receipt);
+    let png = NSString::from_str(png);
     let arguments = NSDictionary::from_slices(
         &[
             &*NSString::from_str("operation"),
@@ -204,8 +221,9 @@ fn evaluate(
             &*NSString::from_str("expectedURL"),
             &*NSString::from_str("expiresAt"),
             &*NSString::from_str("receipt"),
+            &*NSString::from_str("png"),
         ],
-        &[&***operation, &***key, &***url, &***expires_at, &***receipt],
+        &[&***operation, &***key, &***url, &***expires_at, &***receipt, &***png],
     );
     let completion = callback.map(|callback| {
         RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
@@ -215,6 +233,7 @@ fn evaluate(
                 .map(ToString::to_string);
             callback(match value.as_deref() {
                 Some("bound") => DraftResult::Bound,
+                Some("imageRejected") => DraftResult::ImageRejected,
                 Some("inserted") => DraftResult::Inserted,
                 Some("alreadyPresent") => DraftResult::AlreadyPresent,
                 Some("waiting") => DraftResult::Waiting,

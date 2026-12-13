@@ -619,6 +619,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags",
+ "block2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "objc2-web-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,17 +952,19 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "velox-browser"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "chrono",
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-media-player",
  "objc2-quartz-core",
+ "objc2-user-notifications",
  "objc2-web-kit",
  "security-framework",
  "serde",
@@ -962,10 +976,11 @@ dependencies = [
 
 [[package]]
 name = "velox-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "toml",
@@ -974,10 +989,11 @@ dependencies = [
 
 [[package]]
 name = "velox-mcp"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
+ "uuid",
  "velox-core",
 ]
 

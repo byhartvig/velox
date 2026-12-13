@@ -1,118 +1,145 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <style>
 :root {
-  --fg: #111113; --fg2: #63636B; --fg3: #8E8E96; --muted: rgba(0,0,0,.045); --muted2: rgba(0,0,0,.07);
-  --code: rgba(0,0,0,.045); --line: rgba(0,0,0,.07); --accent: #0066FF; --accent-soft: rgba(0,102,255,.1); --on-accent: #fff;
+  --fg: #F4F4F6; --fg2: #A1A1AA; --fg3: #71717A;
+  --muted: rgba(255,255,255,.05); --muted2: rgba(255,255,255,.09);
+  --code: rgba(255,255,255,.05); --line: rgba(255,255,255,.07);
+  --accent: #3B87FF; --accent-soft: rgba(59,135,255,.16); --on-accent: #111113;
+  --risk: #FB923C;
+  --r-card: 14px; --r-ctl: 8px;
+  --font: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --ease: cubic-bezier(.2,.8,.2,1);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: transparent; color: var(--fg);
-  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  font: 13.5px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
 body { display: flex; flex-direction: column; -webkit-user-select: none; user-select: none; }
-button { all: unset; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--fg2); transition: background .15s ease, color .15s ease; }
+button { all: unset; box-sizing: border-box; cursor: default; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--r-ctl); color: var(--fg2); transition: background .15s var(--ease), color .15s var(--ease), opacity .15s var(--ease); }
 button:hover { background: var(--muted); color: var(--fg); }
-svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea:focus-visible { outline: none; }
 
 /* Header */
-header { display: flex; align-items: center; gap: 2px; padding: 14px 14px 6px 16px; flex: none; }
-#model { gap: 4px; padding: 4px 8px 4px 6px; margin-left: -6px; font-weight: 600; font-size: 13.5px; color: var(--fg); }
+header { display: flex; align-items: center; gap: 2px; height: 46px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); flex: none; }
+#model { gap: 5px; height: 30px; padding: 0 8px; margin-left: -6px; font-weight: 600; font-size: 13.5px; letter-spacing: -.01em; color: var(--fg); }
 #model svg { width: 14px; height: 14px; color: var(--fg3); }
 header .sp { flex: 1; }
-header button.ic { width: 30px; height: 30px; }
+header button.ic { width: 28px; height: 28px; }
 
 /* Messages */
 #log { flex: 1; overflow-y: auto; padding: 8px 16px 24px; scroll-behavior: smooth; -webkit-user-select: text; user-select: text; }
 #log::-webkit-scrollbar { width: 0; }
-.msg { margin: 18px 0 0; animation: in .22s ease-out; }
-@keyframes in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.msg { margin: 16px 0 0; animation: in .2s var(--ease); }
+@keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 .user { display: flex; justify-content: flex-end; }
-.user .b { background: var(--muted2); border-radius: 18px 18px 6px 18px; padding: 8px 13px; max-width: 86%; white-space: pre-wrap; word-wrap: break-word; }
+.user .b { background: var(--muted2); box-shadow: inset 0 0 0 1px var(--line); border-radius: 14px 14px 4px 14px; padding: 8px 13px; max-width: 86%; white-space: pre-wrap; word-wrap: break-word; }
 .bot .body { word-wrap: break-word; }
 .bot .body > :first-child { margin-top: 0; }
 .bot .body > :last-child { margin-bottom: 0; }
 .bot p { margin: 0 0 .75em; }
-.bot h1, .bot h2, .bot h3 { font-size: 14.5px; font-weight: 650; margin: 1.1em 0 .4em; letter-spacing: -.005em; }
+.bot h1, .bot h2, .bot h3 { font-size: 14px; font-weight: 600; margin: 1.1em 0 .4em; letter-spacing: -.005em; }
 .bot ul, .bot ol { margin: .2em 0 .8em; padding-left: 1.35em; }
 .bot li { margin: .2em 0; }
 .bot li::marker { color: var(--fg3); }
-.bot code { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 1px 5px; border-radius: 5px; }
-.bot pre { position: relative; background: var(--code); border-radius: 12px; padding: 12px 14px; overflow-x: auto; margin: .4em 0 .9em; }
-.bot pre code { background: none; padding: 0; font-size: 12.5px; white-space: pre; }
+.bot code { font: 12px/1.5 var(--mono); background: var(--code); padding: 1px 5px; border-radius: 5px; }
+.bot pre { position: relative; background: var(--code); box-shadow: inset 0 0 0 1px var(--line); border-radius: 10px; padding: 11px 13px; overflow-x: auto; margin: .4em 0 .9em; }
+.bot pre code { background: none; padding: 0; font-size: 12px; white-space: pre; }
 .bot pre .cp { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; opacity: 0; }
-.bot pre:hover .cp { opacity: 1; }
+.bot pre:hover .cp, .bot pre .cp:focus-visible { opacity: 1; }
 .bot a { color: var(--accent); text-decoration: none; cursor: pointer; }
-.bot strong { font-weight: 650; }
+.bot a:hover { text-decoration: underline; }
+.bot strong { font-weight: 600; }
 .bot blockquote { margin: .4em 0; padding-left: 12px; border-left: 2px solid var(--line); color: var(--fg2); }
-.acts { display: flex; gap: 2px; margin-top: 6px; opacity: 0; transition: opacity .15s ease; }
-.bot:hover .acts, .bot:last-child .acts, .bot:has(.apply) .acts { opacity: 1; }
+.acts { display: flex; gap: 2px; margin-top: 6px; opacity: 0; transition: opacity .15s var(--ease); }
+.bot:hover .acts, .bot:last-child .acts, .bot:has(.apply) .acts, .acts:focus-within { opacity: 1; }
 .acts button { width: 28px; height: 28px; color: var(--fg3); }
-.acts .apply { width: auto; padding: 0 10px; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--accent); }
+.acts .apply { width: auto; padding: 0 10px; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--accent); }
 .acts .apply:hover { background: var(--accent-soft); color: var(--accent); }
 .note { color: var(--fg3); font-size: 13px; }
-.err { color: #D9534F; }
+.err { color: var(--risk); }
 
 /* Thinking */
-.thinking { display: flex; align-items: center; gap: 8px; color: var(--fg3); font-size: 13px; }
+.thinking { display: flex; align-items: center; gap: 8px; color: var(--fg3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .dots { display: inline-flex; gap: 4px; }
 .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--fg3); animation: pulse 1.2s infinite ease-in-out; }
 .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 0%, 80%, 100% { opacity: .25; transform: scale(.85); } 40% { opacity: 1; transform: none; } }
 
 /* Empty state */
-#empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 24px 60px; text-align: center; }
-#empty .logo { width: 36px; height: 36px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; margin-bottom: 14px; }
+#empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 24px 48px; text-align: center; }
+#empty .logo { width: 36px; height: 36px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; margin-bottom: 12px; }
 #empty .logo svg { width: 18px; height: 18px; }
-#empty h2 { font-size: 16px; font-weight: 600; margin: 0 0 4px; letter-spacing: -.01em; }
-#empty p { color: var(--fg3); margin: 0 0 18px; font-size: 13px; }
-#empty .sug { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 280px; }
-#empty .sug button { justify-content: flex-start; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--muted); color: var(--fg); font-size: 13px; }
+#empty h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; letter-spacing: -.012em; }
+#empty p { color: var(--fg3); margin: 0 0 18px; font-size: 12.5px; }
+#empty .sug { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 280px; }
+#empty .sug button { justify-content: flex-start; gap: 10px; min-height: 36px; padding: 6px 11px; border-radius: var(--r-ctl); background: var(--muted); color: var(--fg); font-size: 13px; font-weight: 450; }
 #empty .sug button:hover { background: var(--muted2); }
 #empty .sug svg { color: var(--fg3); width: 15px; height: 15px; }
 
 /* Composer */
-#composer { flex: none; margin: 0 12px 12px; background: var(--muted); border-radius: 18px; padding: 10px 10px 8px 14px; transition: background .15s ease, box-shadow .15s ease; }
-#composer:focus-within { background: var(--muted2); }
-textarea { all: unset; display: block; width: 100%; min-height: 22px; max-height: 168px; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; font-size: 14px; line-height: 1.55; color: var(--fg); -webkit-user-select: text; user-select: text; }
+#composer { flex: none; margin: 0 12px 12px; background: var(--muted); box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: var(--r-card); padding: 10px 10px 8px 14px; transition: background .15s var(--ease), box-shadow .15s var(--ease); }
+#composer:focus-within { background: var(--muted2); box-shadow: inset 0 0 0 1px var(--line); }
+textarea { all: unset; display: block; width: 100%; min-height: 22px; max-height: 168px; overflow-y: auto; white-space: pre-wrap; word-wrap: break-word; font-size: 13.5px; line-height: 1.5; color: var(--fg); -webkit-user-select: text; user-select: text; }
 textarea::placeholder { color: var(--fg3); }
-.row { display: flex; align-items: center; margin-top: 8px; gap: 6px; }
-#ctx { gap: 6px; height: 28px; padding: 0 10px 0 8px; border-radius: 14px; font-size: 12.5px; font-weight: 500; color: var(--fg3); }
+.row { display: flex; align-items: center; margin-top: 8px; gap: 8px; }
+#ctx { gap: 6px; height: 28px; padding: 0 9px 0 8px; border-radius: var(--r-ctl); font-size: 12px; font-weight: 500; color: var(--fg3); }
 #ctx svg { width: 14px; height: 14px; }
 #ctx.on { color: var(--accent); background: var(--accent-soft); }
 .row .sp { flex: 1; }
-#send { width: 30px; height: 30px; border-radius: 15px; background: var(--fg); color: var(--on-accent); }
-#send:hover { background: var(--fg); opacity: .85; color: var(--on-accent); }
+.hint { font-size: 11px; color: var(--fg3); white-space: nowrap; }
+#send { width: 28px; height: 28px; border-radius: var(--r-ctl); background: var(--fg); color: var(--on-accent); }
+#send:hover { background: var(--fg); opacity: .88; color: var(--on-accent); }
 #send:disabled, #send.off { opacity: .25; cursor: default; }
-#send svg { width: 16px; height: 16px; }
-#send.stop svg { fill: currentColor; width: 12px; height: 12px; }
+#send svg { width: 15px; height: 15px; }
+#send.stop svg { fill: currentColor; width: 11px; height: 11px; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+/* Velox-wide icon rules: Lucide glyphs in one size (17 px box ≈ 13 px glyph),
+   pointer cursor on anything clickable, icons turn white on hover. */
+svg:not([width="0"]):not(.st) { width: 17px !important; height: 17px !important; }
+button:not(:disabled), [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="radio"],
+a[href], select, summary, label.ctx-item, .row[data-id], .rrow, .nrow:not(.head), .file, .ws, .agent, .repo { cursor: pointer; }
+:root:not([data-light]) button:hover:not(:disabled) svg:not(.st),
+:root:not([data-light]) [role="option"]:hover svg, :root:not([data-light]) [role="menuitem"]:hover svg { color: #fff !important; }
+:root[data-light] button:hover:not(:disabled) svg:not(.st) { color: var(--fg) !important; }
 </style>
 </head>
 <body>
 <header>
-  <button id="model" title="Choose assistant"><span id="model-name">Assistant</span><span data-i="chevron-down"></span></button>
+  <button id="model" type="button" title="Choose assistant"><span id="model-name">Assistant</span><span data-i="chevron-down"></span></button>
   <span class="sp"></span>
-  <button class="ic" id="new" title="New chat" data-i="square-pen"></button>
-  <button class="ic" id="close" title="Close (⌘J)" data-i="x"></button>
+  <button class="ic" id="new" type="button" title="New chat" aria-label="New chat" data-i="square-pen"></button>
+  <button class="ic" id="close" type="button" title="Close (⌘J)" aria-label="Close assistant" data-i="x"></button>
 </header>
 <div id="empty">
   <div class="logo" data-i="sparkles"></div>
   <h2>Ask about this page</h2>
   <p>Runs locally with your AI tools</p>
   <div class="sug">
-    <button data-sug="summarize"><span data-i="text"></span>Summarize this page</button>
-    <button data-sug="keypoints"><span data-i="list"></span>Key points</button>
-    <button data-sug="focus"><span data-i="wand-sparkles"></span>Make a calmer style for this site</button>
+    <button type="button" data-sug="summarize"><span data-i="text"></span>Summarize this page</button>
+    <button type="button" data-sug="keypoints"><span data-i="list"></span>Key points</button>
+    <button type="button" data-sug="focus"><span data-i="wand-sparkles"></span>Make a calmer style for this site</button>
   </div>
 </div>
 <div id="log" hidden></div>
 <div id="composer">
   <textarea id="input" rows="1" placeholder="Ask anything"></textarea>
   <div class="row">
-    <button id="ctx" class="on" title="Share this page with the assistant"><span data-i="file-text"></span>This page</button>
+    <button id="ctx" type="button" class="on" title="Share this page with the assistant"><span data-i="file-text"></span>This page</button>
     <span class="sp"></span>
-    <button id="send" class="off" title="Send (Return)" data-i="arrow-up"></button>
+    <span class="hint">↵ Send</span>
+    <button id="send" type="button" class="off" title="Send (Return)" aria-label="Send" data-i="arrow-up"></button>
   </div>
 </div>
 <script>
@@ -169,24 +196,30 @@ function addBot(text, opts = {}) {
   showLog(); stopThinking();
   const m = document.createElement('div'); m.className = 'msg bot';
   const body = document.createElement('div'); body.className = 'body';
-  if (opts.note) { body.innerHTML = '<p class="note' + (opts.error ? ' err' : '') + '">' + esc(text) + '</p>'; }
-  else { body.innerHTML = md(text); }
+  if (opts.note) {
+    const p = document.createElement('p');
+    p.className = 'note' + (opts.error ? ' err' : '');
+    p.textContent = text;
+    body.appendChild(p);
+  } else {
+    body.innerHTML = md(text);
+  }
   body.querySelectorAll('pre').forEach(pre => {
-    const b = document.createElement('button'); b.className = 'cp'; b.title = 'Copy code'; b.appendChild(icon('copy'));
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'cp'; b.title = 'Copy code'; b.appendChild(icon('copy'));
     b.onclick = () => { post({ kind: 'copy', text: pre.innerText }); flash(b); }; pre.appendChild(b);
   });
   body.querySelectorAll('a[data-href]').forEach(a => a.onclick = e => { e.preventDefault(); post({ kind: 'open', url: a.dataset.href }); });
   m.appendChild(body);
   if (!opts.note) {
     const acts = document.createElement('div'); acts.className = 'acts';
-    const cp = document.createElement('button'); cp.title = 'Copy'; cp.appendChild(icon('copy')); cp.onclick = () => { post({ kind: 'copy', text }); flash(cp); };
-    const rt = document.createElement('button'); rt.title = 'Retry'; rt.appendChild(icon('rotate-ccw')); rt.onclick = () => { if (!busy) { m.remove(); post({ kind: 'retry' }); } };
+    const cp = document.createElement('button'); cp.type = 'button'; cp.title = 'Copy'; cp.appendChild(icon('copy')); cp.onclick = () => { post({ kind: 'copy', text }); flash(cp); };
+    const rt = document.createElement('button'); rt.type = 'button'; rt.title = 'Retry'; rt.appendChild(icon('rotate-ccw')); rt.onclick = () => { if (!busy) { m.remove(); post({ kind: 'retry' }); } };
     acts.append(cp, rt);
-    if (opts.css) { const ap = document.createElement('button'); ap.className = 'apply'; ap.appendChild(icon('wand-sparkles')); ap.append('Apply to this site'); ap.onclick = () => { post({ kind: 'apply-css' }); ap.replaceChildren(icon('check'), 'Applied'); }; acts.append(ap); }
+    if (opts.css) { const ap = document.createElement('button'); ap.type = 'button'; ap.className = 'apply'; ap.appendChild(icon('wand-sparkles')); ap.append('Apply to this site'); ap.onclick = () => { post({ kind: 'apply-css' }); ap.replaceChildren(icon('check'), 'Applied'); }; acts.append(ap); }
     m.appendChild(acts);
   } else if (opts.error) {
     const acts = document.createElement('div'); acts.className = 'acts';
-    const rt = document.createElement('button'); rt.title = 'Try again'; rt.appendChild(icon('rotate-ccw')); rt.onclick = () => { m.remove(); post({ kind: 'retry' }); };
+    const rt = document.createElement('button'); rt.type = 'button'; rt.title = 'Try again'; rt.appendChild(icon('rotate-ccw')); rt.onclick = () => { m.remove(); post({ kind: 'retry' }); };
     acts.append(rt); m.appendChild(acts);
   }
   log.appendChild(m); scrollDown();
@@ -194,8 +227,11 @@ function addBot(text, opts = {}) {
 function flash(btn) { const old = [...btn.childNodes]; btn.replaceChildren(icon('check')); setTimeout(() => btn.replaceChildren(...old), 1200); }
 function startThinking(model) {
   stopThinking(); showLog(); const m = document.createElement('div'); m.className = 'msg thinking';
-  m.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="t"></span>';
-  const t0 = Date.now(); const t = m.querySelector('.t');
+  const dots = document.createElement('span'); dots.className = 'dots';
+  dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+  const t = document.createElement('span'); t.className = 't';
+  m.append(dots, t);
+  const t0 = Date.now();
   const upd = () => { const s = Math.floor((Date.now() - t0) / 1000); t.textContent = (model ? model + ' is thinking' : 'Thinking') + (s >= 3 ? ` · ${s}s` : ''); };
   upd(); thinkT = setInterval(upd, 1000); thinkingEl = m; log.appendChild(m); scrollDown();
 }
@@ -210,6 +246,9 @@ function updateSend() { send.classList.toggle('off', !busy && !input.value.trim(
 const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(168, input.scrollHeight) + 'px'; updateSend(); };
 input.addEventListener('input', grow);
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); post({ kind: 'close' }); }
+});
 function submit() { const t = input.value.trim(); if (busy || !t) return; input.value = ''; grow(); post({ kind: 'send', text: t }); }
 send.onclick = () => busy ? post({ kind: 'stop' }) : submit();
 $('ctx').onclick = () => post({ kind: 'toggle-context' });

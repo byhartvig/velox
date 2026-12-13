@@ -1,5 +1,5 @@
 //! Authenticated direct-browser API and composer control for pingdotgg/t3code v0.1.13
-//! (bc0f04da94f64b5e487c598761a43b4cf06b2ac9) and v0.1.14.
+//! (bc0f04da94f64b5e487c598761a43b4cf06b2ac9), v0.1.14 and v0.1.16.
 //! The probe never loads the T3 app or exposes a script-message handler.
 //! Authentication stays in the origin's WebKit store.
 use block2::RcBlock;
@@ -14,10 +14,11 @@ use objc2_web_kit::{
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use url::Url;
 
 const DESCRIPTOR: &str = "/.well-known/t3/environment";
-const MAX_RESULT_BYTES: usize = 180_000;
+const MAX_RESULT_BYTES: usize = 1_500_000;
 
 // Contracts: packages/contracts/src/{environmentHttp,environment,orchestrationV2}.ts.
 // This sends two fixed GETs, with no redirects. Only menu metadata leaves the probe world.
@@ -59,7 +60,7 @@ try {
     const metadata = await read('/.well-known/t3/environment');
     if (metadata.status !== 200) return result('unsupported');
     const descriptor = await readJson(metadata, 65536);
-    if (!id(descriptor.environmentId) || !['0.1.13', '0.1.14'].includes(descriptor.serverVersion)
+    if (!id(descriptor.environmentId) || !['0.1.13', '0.1.14', '0.1.16'].includes(descriptor.serverVersion)
         || descriptor.orchestrationProtocolVersion !== 2) return result('unsupported');
     const response = await read('/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1', {
         'x-t3-orchestration-protocol': '2',
@@ -72,18 +73,43 @@ try {
         return result('unsupported');
     }
     const projects = new Map(shell.projects.map((project) => [project.id, label(project.title, 150)]));
-    const rank = (status) => ['queued', 'preparing', 'starting', 'running', 'waiting'].includes(status) ? 1 : 0;
+    // Lets Velox place each thread in the workspace whose repo it belongs to.
+    const roots = new Map(shell.projects.map((project) => [project.id, {
+        root: typeof project.workspaceRoot === 'string' ? project.workspaceRoot.slice(0, 4096) : undefined,
+        repo: label(project.repositoryIdentity && project.repositoryIdentity.displayName, 200),
+    }]));
+    const activity = (thread) => {
+        const request = thread.pendingRuntimeRequest;
+        if (id(request?.id) && ['user_input', 'command', 'file-read', 'file-change',
+            'mcp-elicitation', 'permission'].includes(request.kind)) {
+            return { state: 'needs-you', event: 'request:' + request.id };
+        }
+        const status = thread.activityRunStatus || thread.status;
+        if (thread.blockedOnThreadWait === true) return { state: 'unknown-stale' };
+        if (['queued', 'preparing', 'starting', 'running'].includes(status)) return { state: 'running' };
+        if (status === 'completed' && id(thread.latestRunId) && !thread.activeRunId
+            && !thread.latestRunBackgroundWake && !thread.pendingBackgroundTasks?.length) {
+            return { state: 'ready-for-review', event: 'run:' + thread.latestRunId };
+        }
+        return { state: 'unknown-stale' };
+    };
+    const rank = { 'needs-you': 3, running: 2, 'ready-for-review': 1, 'unknown-stale': 0 };
     const rows = shell.threads.filter((thread) => id(thread.id) && thread.archivedAt == null
         && thread.deletedAt == null && thread.lineage && thread.lineage.relationshipToParent !== 'subagent'
         && !thread.lineage.sideChat && !thread.lineage.workflowStep && thread.delegatedFrom == null)
         .map((thread) => ({
             id: thread.id,
             title: label(thread.title, 240) || 'Untitled thread',
-            status: label(thread.activityRunStatus || thread.status, 32) || undefined,
+            status: thread.blockedOnThreadWait === true ? 'waiting' : label(thread.activityRunStatus || thread.status, 32) || undefined,
+            ...activity(thread),
+            branch: label(thread.branch, 256) || undefined,
+            worktree: typeof thread.worktreePath === 'string' ? thread.worktreePath.slice(0, 4096) : undefined,
             project: projects.get(thread.projectId) || undefined,
+            root: (roots.get(thread.projectId) || {}).root || undefined,
+            repo: (roots.get(thread.projectId) || {}).repo || undefined,
             updated: typeof thread.updatedAt === 'string' ? thread.updatedAt : '',
         }));
-    rows.sort((a, b) => rank(b.status) - rank(a.status) || b.updated.localeCompare(a.updated));
+    rows.sort((a, b) => rank[b.state] - rank[a.state] || b.updated.localeCompare(a.updated));
     return JSON.stringify({kind: 'ready', environmentId: descriptor.environmentId,
         environment: label(descriptor.label, 150),
         hasProjects: shell.projects.some((project) => project.archivedAt == null),
@@ -127,7 +153,17 @@ pub enum ComposerResult {
     Unavailable,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentStatus {
+    NeedsYou,
+    Running,
+    ReadyForReview,
+    #[default]
+    UnknownStale,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Thread {
     pub id: String,
     pub title: String,
@@ -135,6 +171,26 @@ pub struct Thread {
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Project folder on the T3 host
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// `owner/name` of the project's GitHub repo
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub state: AgentStatus,
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub worktree: Option<String>,
+}
+
+impl Thread {
+    pub fn checkout(&self) -> Option<&str> {
+        self.worktree.as_deref().or(self.root.as_deref())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,7 +241,7 @@ pub struct Probe {
 struct ProbeState {
     url: String,
     origin: String,
-    generation: u64,
+    generation: Cell<u64>,
 }
 
 define_class!(
@@ -241,7 +297,10 @@ define_class!(
                 WKNavigationResponsePolicy::Cancel
             },));
             if !allowed {
-                crate::app::on_t3_probe_result(self.ivars().generation, Snapshot::Unsupported);
+                crate::app::on_t3_probe_result(
+                    self.ivars().generation.get(),
+                    Snapshot::Unsupported,
+                );
             }
         }
 
@@ -250,17 +309,7 @@ define_class!(
             if !unsafe { view.URL() }.is_some_and(|url| self.allows(&url)) {
                 return;
             }
-            let generation = self.ivars().generation;
-            let origin = NSString::from_str(&self.ivars().origin);
-            let args =
-                NSDictionary::from_slices(&[&*NSString::from_str("expectedOrigin")], &[&***origin]);
-            isolated_script(view, self.mtm(), READ_THREADS, &args, move |result| {
-                let snapshot = result
-                    .filter(|s| s.len() <= MAX_RESULT_BYTES)
-                    .and_then(|s| serde_json::from_str::<Snapshot>(&s).ok())
-                    .unwrap_or(Snapshot::Unavailable);
-                crate::app::on_t3_probe_result(generation, snapshot);
-            });
+            self.read(view);
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -286,6 +335,20 @@ define_class!(
 );
 
 impl ProbeDelegate {
+    fn read(&self, view: &WKWebView) {
+        let generation = self.ivars().generation.get();
+        let origin = NSString::from_str(&self.ivars().origin);
+        let args =
+            NSDictionary::from_slices(&[&*NSString::from_str("expectedOrigin")], &[&***origin]);
+        isolated_script(view, self.mtm(), READ_THREADS, &args, move |result| {
+            let snapshot = result
+                .filter(|s| s.len() <= MAX_RESULT_BYTES)
+                .and_then(|s| serde_json::from_str::<Snapshot>(&s).ok())
+                .unwrap_or(Snapshot::Unavailable);
+            crate::app::on_t3_probe_result(generation, snapshot);
+        });
+    }
+
     fn allows(&self, url: &NSURL) -> bool {
         url.absoluteString()
             .is_some_and(|value| value.to_string() == self.ivars().url)
@@ -293,7 +356,7 @@ impl ProbeDelegate {
 
     fn report_failure(&self, error: &NSError) {
         if error.code() != -999 {
-            crate::app::on_t3_probe_result(self.ivars().generation, Snapshot::Offline);
+            crate::app::on_t3_probe_result(self.ivars().generation.get(), Snapshot::Offline);
         }
     }
 }
@@ -311,7 +374,7 @@ impl Probe {
                 super(ProbeDelegate::alloc(mtm).set_ivars(ProbeState {
                     url: url.to_string(),
                     origin: origin.to_owned(),
-                    generation,
+                    generation: Cell::new(generation),
                 })),
                 init
             ];
@@ -331,7 +394,14 @@ impl Probe {
         }
     }
 
-    pub fn load(&self) {
+    pub fn refresh(&self, generation: u64, reuse_document: bool) {
+        self._delegate.ivars().generation.set(generation);
+        if reuse_document
+            && unsafe { self.view.URL() }.is_some_and(|url| self._delegate.allows(&url))
+        {
+            self._delegate.read(&self.view);
+            return;
+        }
         if let Some(request) = crate::t3_panel::request(&self.url) {
             unsafe { self.view.loadRequest(&request) };
         }

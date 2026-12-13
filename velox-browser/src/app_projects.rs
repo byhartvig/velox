@@ -1,6 +1,8 @@
 // Project spaces: a space can point at a GitHub repo and its local checkout. This file
 // owns the Changes panel, the T3 branch selector and linking/cloning repos.
 
+use velox_core::git::{self, DiffSide, FileDiff};
+
 struct ChangesPanel {
     panel: crate::dock::AppPanel,
     _delegate: Retained<crate::changes::ChangesDelegate>,
@@ -19,6 +21,11 @@ struct ProjectSession {
     error: Option<String>,
     generation: u64,
     cloning: bool,
+    diffs: HashMap<(String, bool), FileDiff>,
+    pr_draft: Option<git::PrDraft>,
+    pr_status: Option<serde_json::Value>,
+    pr_checked: bool,
+    action_error: Option<String>,
 }
 
 fn expand_home(path: &str) -> std::path::PathBuf {
@@ -65,11 +72,14 @@ impl BrowserController {
 
     /// Reads branch and status of the current project on a background thread.
     fn refresh_project(&mut self) {
+        self.sync_file_workspace();
         self.projects.generation = self.projects.generation.wrapping_add(1);
+        self.projects.diffs.clear();
         let Some(repo) = self.current_repo() else {
             self.projects.status = None;
             self.projects.branches.clear();
             self.projects.repo.clear();
+            self.clear_project_pr();
             self.projects.loading = false;
             self.projects.error = None;
             self.render_changes();
@@ -79,6 +89,8 @@ impl BrowserController {
         let generation = self.projects.generation;
         let path = expand_home(&repo.path);
         if self.projects.repo != repo.path {
+            self.clear_project_pr();
+            self.projects.action_error = None;
             self.projects.status = None;
             self.projects.branches.clear();
         }
@@ -86,12 +98,9 @@ impl BrowserController {
         self.projects.loading = true;
         self.render_changes();
         std::thread::spawn(move || {
-            let result = if velox_core::git::is_repo(&path) {
-                velox_core::git::status(&path)
-                    .and_then(|st| velox_core::git::branches(&path).map(|b| (st, b)))
-            } else {
-                Err(format!("{} is not a git repository.", path.display()))
-            };
+            let result = git::checkout(&path).and_then(|root| {
+                git::status(&root).and_then(|status| git::branches(&root).map(|branches| (status, branches)))
+            });
             DispatchQueue::main().exec_async(move || {
                 with_controller(|c| c.project_loaded(generation, result));
             });
@@ -109,6 +118,11 @@ impl BrowserController {
         self.projects.loading = false;
         match result {
             Ok((status, branches)) => {
+                if self.projects.status.as_ref().is_some_and(|prior|
+                    prior.branch != status.branch || prior.head.sha != status.head.sha || prior.upstream != status.upstream)
+                {
+                    self.clear_project_pr();
+                }
                 self.projects.status = Some(status);
                 self.projects.branches = branches;
                 self.projects.error = None;
@@ -121,6 +135,7 @@ impl BrowserController {
         }
         self.render_changes();
         self.refresh_t3_branch();
+        if self.review_is_open() { self.render_review(); }
     }
 
     fn render_changes(&self) {
@@ -147,10 +162,14 @@ impl BrowserController {
                 linked: repo.is_set(),
                 loading: self.projects.loading || self.projects.cloning,
                 busy: if self.projects.cloning { Some("Cloning the repository…") } else { self.projects.busy },
-                error: self.projects.error.as_deref(),
+                error: self.projects.error.as_deref().or(self.projects.action_error.as_deref()),
                 status: self.projects.status.as_ref(),
                 branches: &self.projects.branches,
                 pins,
+                generation: self.projects.generation,
+                pr_draft: self.projects.pr_draft.as_ref(),
+                pr_status: self.projects.pr_status.as_ref(),
+                pr_checked: self.projects.pr_checked,
             },
         );
     }
@@ -158,24 +177,42 @@ impl BrowserController {
     /// Updates the branch pill on the T3 panel.
     fn refresh_t3_branch(&self) {
         let Some(t3) = &self.t3_panel else { return };
-        let text = match (&self.projects.status, self.current_repo()) {
-            (_, None) => "No project".to_string(),
-            (Some(st), Some(_)) if !st.branch.is_empty() => {
-                let dirty = st.files.len();
-                if dirty > 0 { format!("{} · {dirty}", st.branch) } else { st.branch.clone() }
-            }
-            _ => "Branch".to_string(),
+        let thread = self.t3_header_thread();
+        let checkout = thread.and_then(t3_live::Thread::checkout);
+        let text = if let Some(path) = checkout {
+            let folder = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+            let branch = thread.and_then(|thread| thread.branch.as_deref()).unwrap_or("Unknown branch");
+            format!("{branch} · {folder}")
+        } else {
+            "Unknown checkout".into()
         };
         t3.panel.set_branch(&text, &self.palette);
+        if let Some(button) = t3.panel.branch_button() {
+            let tooltip = checkout.map(|path| {
+                if self.workspace_ui.inbox.stale {
+                    NSString::from_str(&format!("Last synced checkout · {path}"))
+                } else {
+                    NSString::from_str(path)
+                }
+            });
+            button.setToolTip(tooltip.as_deref());
+        }
         if self.side_open && matches!(self.side_kind, SideKind::T3(_) | SideKind::T3Launcher) {
             t3.panel.layout_size(t3.panel.root.frame().size);
         }
     }
 
-    fn show_t3_branch_menu(&mut self) {
-        let Some(button) = self.t3_panel.as_ref().and_then(|t| t.panel.branch_button().map(|b| b.retain())) else {
-            return;
-        };
+    fn t3_branch_uses_workspace_checkout(&self) -> bool {
+        if self.workspace_ui.inbox.stale {
+            return false;
+        }
+        self.t3_header_thread().and_then(t3_live::Thread::checkout).and_then(canonical_checkout)
+            .zip(self.current_repo().and_then(|repo| canonical_checkout(&repo.path)))
+            .is_some_and(|(thread, workspace)| thread == workspace)
+    }
+
+    fn build_t3_branch_menu(&self) -> Option<(Retained<NSMenu>, Retained<NSButton>)> {
+        let button = self.t3_panel.as_ref()?.panel.branch_button()?.retain();
         let mtm = self.mtm;
         let target: &objc2::runtime::AnyObject = &self.action_target;
         let menu = NSMenu::new(mtm);
@@ -192,9 +229,9 @@ impl BrowserController {
             }
             menu.addItem(&item);
         };
-        if self.current_repo().is_none() {
-            add("This space has no project", None, 0, false, false);
-            add("Link a GitHub repo…", Some(sel!(onLinkRepo:)), 0, false, true);
+        if !self.t3_branch_uses_workspace_checkout() {
+            let checkout = self.t3_header_thread().and_then(t3_live::Thread::checkout);
+            add(checkout.unwrap_or("Unknown checkout"), None, 0, false, false);
         } else {
             let current = self.projects.status.as_ref().map(|s| s.branch.clone()).unwrap_or_default();
             if self.projects.branches.is_empty() {
@@ -207,67 +244,160 @@ impl BrowserController {
             add("New branch…", Some(sel!(onNewBranch:)), 0, false, true);
             add("Show changes", Some(sel!(onChanges:)), 0, false, true);
         }
-        let origin = CGPoint::new(0.0, -4.0);
-        let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, origin, Some(&button));
+        Some((menu, button))
+    }
+
+    fn clear_project_pr(&mut self) {
+        self.projects.pr_draft = None;
+        self.projects.pr_status = None;
+        self.projects.pr_checked = false;
+    }
+
+    fn project_snapshot(&self, revision: &str) -> Option<git::Status> {
+        if self.projects.loading || self.projects.busy.is_some() || self.projects.cloning {
+            return None;
+        }
+        let repo = self.current_repo()?;
+        self.projects.status.as_ref().filter(|status|
+            self.projects.repo == repo.path && status.revision == revision
+        ).cloned()
+    }
+
+    fn current_project_revision(&self) -> String {
+        self.projects.status.as_ref().map(|status| status.revision.clone()).unwrap_or_default()
     }
 
     fn switch_project_branch(&mut self, branch: String) {
-        let Some(repo) = self.current_repo() else { return };
-        let path = expand_home(&repo.path);
-        self.projects.busy = Some("Switching branch…");
+        self.run_project_action(&self.current_project_revision(), "Switching branch…", move |root, status| {
+            git::check_revision(root, &status.revision)?;
+            git::switch(root, &branch)?;
+            Ok(ProjectResult::Updated(format!("Switched to {branch}")))
+        });
+    }
+
+    fn create_project_branch(&mut self, name: String) {
+        self.run_project_action(&self.current_project_revision(), "Creating branch…", move |root, status| {
+            git::check_revision(root, &status.revision)?;
+            git::create_branch(root, &name)?;
+            Ok(ProjectResult::Updated(format!("Created and switched to {name}")))
+        });
+    }
+
+    fn run_project_action(
+        &mut self,
+        revision: &str,
+        label: &'static str,
+        action: impl FnOnce(&Path, &git::Status) -> Result<ProjectResult, String> + Send + 'static,
+    ) {
+        let Some(status) = self.project_snapshot(revision) else {
+            self.show_toast("Wait for the current checkout to finish refreshing");
+            return;
+        };
+        let configured = self.projects.repo.clone();
+        let workspace = self.config.current_space.clone();
+        self.projects.busy = Some(label);
+        self.projects.action_error = None;
         self.render_changes();
         std::thread::spawn(move || {
-            let result = velox_core::git::switch(&path, &branch).map(|_| branch);
+            let root = Path::new(&status.repo);
+            let result = git::checkout(&expand_home(&configured)).and_then(|current| {
+                if current != root {
+                    return Err("The workspace now points to another checkout.".into());
+                }
+                action(root, &status)
+            });
             DispatchQueue::main().exec_async(move || {
                 with_controller(|c| {
                     c.projects.busy = None;
-                    match result {
-                        Ok(b) => c.show_toast(&format!("Switched to {b}")),
-                        Err(e) => c.show_toast(&format!("Could not switch: {}", e.lines().next().unwrap_or(""))),
+                    if c.projects.repo != configured || c.config.current_space != workspace {
+                        c.render_changes();
+                        return;
                     }
-                    c.refresh_project();
+                    match result {
+                        Ok(ProjectResult::Updated(message)) => {
+                            c.show_toast(&message);
+                            c.refresh_project();
+                            if c.files_active(DeveloperPage::Files) || c.files_active(DeveloperPage::QuickOpen) {
+                                c.refresh_files();
+                            }
+                        }
+                        Ok(ProjectResult::Draft(draft)) => {
+                            c.projects.pr_draft = Some(draft);
+                            c.render_changes();
+                        }
+                        Ok(ProjectResult::PrStatus(pr)) => {
+                            c.projects.pr_status = pr;
+                            c.projects.pr_checked = true;
+                            c.render_changes();
+                        }
+                        Ok(ProjectResult::PrCreated(pr)) => {
+                            c.projects.pr_status = pr;
+                            c.projects.pr_checked = c.projects.pr_status.is_some();
+                            c.projects.pr_draft = None;
+                            c.show_toast("Draft pull request created");
+                            c.render_changes();
+                        }
+                        Err(error) => {
+                            if !c.changes_is_open() {
+                                c.show_toast(&error);
+                            }
+                            c.projects.action_error = Some(error);
+                            c.refresh_project();
+                        }
+                    }
                 });
             });
         });
     }
 
-    fn create_project_branch(&mut self, name: String) {
-        let Some(repo) = self.current_repo() else { return };
-        let path = expand_home(&repo.path);
+    fn load_project_diff(&mut self, revision: &str, path: String, side: DiffSide) {
+        let Some(status) = self.project_snapshot(revision) else { return };
+        let Some(file) = project_file(&status, &path, side).cloned() else { return };
+        let generation = self.projects.generation;
         std::thread::spawn(move || {
-            let result = velox_core::git::create_branch(&path, &name).map(|_| name);
+            let root = Path::new(&status.repo);
+            let result = if files::is_secret(&path) || files::is_secret(&file.orig_path) {
+                Err("Credential files are hidden from workspace tools.".into())
+            } else {
+                git::check_revision(root, &status.revision).and_then(|_| git::diff_for_side(root, &file, side))
+            };
             DispatchQueue::main().exec_async(move || {
                 with_controller(|c| {
-                    match result {
-                        Ok(b) => c.show_toast(&format!("Created and switched to {b}")),
-                        Err(e) => c.show_toast(&format!("Could not create the branch: {}", e.lines().next().unwrap_or(""))),
+                    if c.projects.generation != generation { return; }
+                    if let Ok(diff) = &result {
+                        c.projects.diffs.insert((path.clone(), side == DiffSide::Staged), diff.clone());
                     }
-                    c.refresh_project();
+                    if let Some(p) = &c.projects.changes {
+                        crate::changes::render_diff(&p.panel.web_view, generation, &path, side, &result);
+                    }
                 });
             });
         });
     }
 
     fn prompt_new_branch(&mut self) {
-        let mtm = self.mtm;
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str("New branch"));
         let from = self.projects.status.as_ref().map(|s| s.branch.clone()).unwrap_or_default();
-        alert.setInformativeText(&NSString::from_str(&if from.is_empty() { "Creates a branch from the current commit and switches to it.".to_string() } else { format!("Branches off {from} and switches to it. Uncommitted changes come along.") }));
-        alert.addButtonWithTitle(&NSString::from_str("Create"));
-        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-        let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(260.0, 24.0)));
-        field.setPlaceholderString(Some(&NSString::from_str("feat/my-change")));
-        alert.setAccessoryView(Some(&field));
-        alert.window().setInitialFirstResponder(Some(&field));
-        if alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn {
-            let name = field.stringValue().to_string().trim().to_string();
-            if velox_core::git::valid_branch_name(&name) {
-                self.create_project_branch(name);
-            } else if !name.is_empty() {
-                self.show_toast("That is not a valid branch name");
-            }
-        }
+        let body = if from.is_empty() {
+            "Creates a branch from the current commit and switches to it.".to_string()
+        } else {
+            format!("Branches off {from} and switches to it. Uncommitted changes come along.")
+        };
+        crate::dialog::Dialog::new("New branch")
+            .body(&body)
+            .input("", "feat/my-change")
+            .require_input()
+            .primary("Create")
+            .show(&self.window, &self.palette, |response| {
+                let crate::dialog::Response::Primary(name) = response else { return };
+                let name = name.trim().to_string();
+                with_controller(|c| {
+                    if velox_core::git::valid_branch_name(&name) {
+                        c.create_project_branch(name);
+                    } else if !name.is_empty() {
+                        c.show_toast("That is not a valid branch name");
+                    }
+                });
+            });
     }
 
     /// Links (and clones when missing) a GitHub repo to a space.
@@ -358,6 +488,20 @@ impl BrowserController {
     }
 }
 
+enum ProjectResult {
+    Updated(String),
+    Draft(git::PrDraft),
+    PrStatus(Option<serde_json::Value>),
+    PrCreated(Option<serde_json::Value>),
+}
+
+fn project_file<'a>(status: &'a git::Status, path: &str, side: DiffSide) -> Option<&'a git::FileChange> {
+    status.files.iter().find(|f| f.path == path && match side {
+        DiffSide::Staged => f.staged,
+        DiffSide::Unstaged => f.unstaged,
+    })
+}
+
 pub fn on_changes_message(message: crate::changes::Message) {
     use crate::changes::Message;
     with_controller(|c| {
@@ -372,22 +516,84 @@ pub fn on_changes_message(message: crate::changes::Message) {
         }
         match message {
             Message::Ready => {}
-            Message::Refresh => c.refresh_project(),
+            Message::Refresh => {
+                c.projects.action_error = None;
+                c.refresh_project();
+            }
             Message::Close => c.set_side_panel(None),
-            Message::Diff { path } => {
-                let Some(repo) = c.current_repo() else { return };
-                let root = expand_home(&repo.path);
-                std::thread::spawn(move || {
-                    let result = velox_core::git::diff(&root, &path);
-                    DispatchQueue::main().exec_async(move || {
-                        with_controller(|c| {
-                            if let Some(p) = &c.projects.changes {
-                                crate::changes::render_diff(&p.panel.web_view, &path, &result);
-                            }
-                        });
-                    });
+            Message::Diff { path, side, revision } => c.load_project_diff(&revision, path, side),
+            Message::OpenCode { path, side, revision } => {
+                let Some(status) = c.project_snapshot(&revision) else { return };
+                if !status.files.iter().any(|f| f.path == path) { return; }
+                let diff = side.and_then(|side| c.projects.diffs.get(&(path.clone(), side == DiffSide::Staged)).cloned());
+                if side.is_none() || diff.is_some() {
+                    c.open_code(PathBuf::from(status.repo), path, diff.as_ref());
+                }
+            }
+            Message::FileAction { path, side, revision, action, hunk } => {
+                let displayed = c.projects.diffs.get(&(path.clone(), side == DiffSide::Staged)).cloned();
+                c.run_project_action(&revision, "Applying change…", move |root, status| {
+                    let file = project_file(status, &path, side).ok_or("That changed file is unavailable.")?;
+                    git::change_file(root, &status.revision, file, side, action, hunk, displayed.as_ref())?;
+                    Ok(ProjectResult::Updated(match action {
+                        git::FileAction::Stage => "Change staged",
+                        git::FileAction::Unstage => "Change unstaged",
+                        git::FileAction::Discard => "Change discarded",
+                    }.into()))
                 });
             }
+            Message::Commit { revision, message, amend } => {
+                c.run_project_action(&revision, "Committing…", move |root, status| {
+                    git::commit(root, &status.revision, &message, amend)?;
+                    Ok(ProjectResult::Updated(if amend { "Commit amended" } else { "Commit created" }.into()))
+                });
+            }
+            Message::Push { revision } => {
+                c.run_project_action(&revision, "Pushing…", |root, status| {
+                    git::push(root, &status.revision, status)?;
+                    Ok(ProjectResult::Updated("Branch pushed".into()))
+                });
+            }
+            Message::Fetch { revision } => {
+                c.run_project_action(&revision, "Fetching…", |root, _| {
+                    git::fetch(root)?;
+                    Ok(ProjectResult::Updated("Fetched remotes".into()))
+                });
+            }
+            Message::Pull { revision } => {
+                c.run_project_action(&revision, "Pulling…", |root, status| {
+                    git::pull(root, &status.revision, status)?;
+                    Ok(ProjectResult::Updated("Branch up to date".into()))
+                });
+            }
+            Message::PreparePr { revision } => {
+                c.run_project_action(&revision, "Preparing draft…", |root, status| {
+                    git::check_revision(root, &status.revision)?;
+                    git::pr_draft(root, status).map(ProjectResult::Draft)
+                });
+            }
+            Message::CreatePr { revision, title, body } => {
+                c.run_project_action(&revision, "Creating draft pull request…", move |root, status| {
+                    git::create_draft_pr(root, &status.revision, status, &title, &body)?;
+                    Ok(ProjectResult::PrCreated(git::pr_status(root, status).ok().flatten()))
+                });
+            }
+            Message::PrStatus { revision } => {
+                c.run_project_action(&revision, "Checking pull request…", |root, status| {
+                    git::check_revision(root, &status.revision)?;
+                    git::pr_status(root, status).map(ProjectResult::PrStatus)
+                });
+            }
+            Message::OpenPr => {
+                if let Some(url) = c.projects.pr_status.as_ref().and_then(|pr| pr["url"].as_str())
+                    .and_then(|raw| url::Url::parse(raw).ok())
+                    .filter(|url| url.scheme() == "https" && url.host_str() == Some("github.com"))
+                {
+                    c.open_tab(Some(url.to_string()), None, true);
+                }
+            }
+            Message::OpenFiles => c.open_files(),
+            Message::Handoff { path, side, revision } => c.open_changes_handoff(path, side, revision.as_deref()),
             Message::Switch { branch } => c.switch_project_branch(branch),
             Message::CreateBranch { name } => c.create_project_branch(name),
             Message::LinkRepo => c.open_velox_page("velox://settings#spaces"),

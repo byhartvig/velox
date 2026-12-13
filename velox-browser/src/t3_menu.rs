@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 const SCHEME: &str = "velox-t3-menu";
 const PANEL_URL: &str = "velox-t3-menu://launcher/index.html";
 const HTML: &str = include_str!("../assets/t3_menu.html");
-const SIZE: CGSize = CGSize::new(340.0, 382.0);
+const SIZE: CGSize = CGSize::new(384.0, 482.0);
 const _: () = assert!(!HTML.is_empty(), "T3 launcher must contain HTML");
 
 #[derive(Deserialize)]
@@ -28,6 +28,9 @@ pub enum Message {
     Refresh,
     OpenThread { id: String },
     NewChat,
+    Close,
+    OpenPin { id: i64 },
+    Unpin { id: i64 },
     Connect { url: Option<String> },
     PinThread { id: String },
     OpenT3,
@@ -46,11 +49,50 @@ pub enum Status {
 #[derive(Serialize)]
 pub struct State<'a> {
     pub state: Status,
+    pub workspace: &'a str,
+    pub pins: Vec<serde_json::Value>,
+    pub current: Option<String>,
+    pub dark: bool,
+    #[serde(serialize_with = "serialize_threads")]
     pub threads: &'a [crate::t3_live::Thread],
     pub environment: Option<&'a str>,
     pub message: Option<&'a str>,
     #[serde(rename = "reviewAvailable")]
     pub review_available: bool,
+}
+
+fn serialize_threads<S: serde::Serializer>(
+    threads: &&[crate::t3_live::Thread],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use crate::t3_live::AgentStatus;
+    #[derive(Serialize)]
+    struct Row<'a> {
+        id: &'a str,
+        title: &'a str,
+        status: Option<&'static str>,
+        project: Option<&'a str>,
+        branch: Option<&'a str>,
+    }
+    threads
+        .iter()
+        .map(|thread| Row {
+            id: &thread.id,
+            title: &thread.title,
+            status: match thread.state {
+                AgentStatus::NeedsYou => Some("Needs you"),
+                AgentStatus::Running => Some("Running"),
+                AgentStatus::ReadyForReview => Some("Ready for review"),
+                AgentStatus::UnknownStale if thread.status.as_deref() == Some("waiting") => {
+                    Some("Waiting")
+                }
+                AgentStatus::UnknownStale => None,
+            },
+            project: thread.project.as_deref(),
+            branch: thread.branch.as_deref(),
+        })
+        .collect::<Vec<_>>()
+        .serialize(serializer)
 }
 
 pub struct Menu {
@@ -200,6 +242,8 @@ impl Menu {
         popover.setContentViewController(Some(&controller));
         popover.setContentSize(SIZE);
         popover.setBehavior(NSPopoverBehavior::Transient);
+        // A closing popover otherwise consumes the next quick switch shortcut.
+        popover.setAnimates(false);
         Self {
             popover,
             view,

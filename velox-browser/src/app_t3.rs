@@ -33,6 +33,7 @@ struct InspectorT3Target {
 struct InspectorSession {
     panel: Option<InspectorPanel>,
     generation: u64,
+    point_edit: bool,
     picking: Option<Retained<crate::inspector::FramePicker>>,
     capture: Option<InspectorPick>,
     active_t3: Option<InspectorT3Target>,
@@ -73,21 +74,102 @@ impl BrowserController {
             .unwrap_or_default()
     }
 
+    fn visible_chat_url(&self) -> Option<url::Url> {
+        if self.continuity.chat.is_none() || self.config.current_space == "private" {
+            return None;
+        }
+        let raw = unsafe { self.t3_panel.as_ref()?.panel.web_view.URL() }?.absoluteString()?;
+        url::Url::parse(&raw.to_string()).ok()
+    }
+
+    fn current_chat_pin(&self) -> Option<i64> {
+        let url = self.visible_chat_url()?;
+        self.t3_pins()
+            .into_iter()
+            .find(|pin| {
+                self.storage
+                    .t3_link(&pin.url)
+                    .is_ok_and(|link| link.web_url() == url)
+            })
+            .map(|pin| pin.id)
+    }
+
+    // Follow navigation within the T3 single-page app as well as native dock actions.
+    fn sync_chat_pin(&mut self) {
+        if self.continuity.chat.is_none() || self.config.current_space == "private" {
+            return;
+        }
+        let pin = self.current_chat_pin();
+        let kind = pin.map_or(SideKind::T3Launcher, SideKind::T3);
+        if let Some(panel) = self.t3_panel.as_ref() {
+            panel.panel.set_pin_state(pin.is_some(), &self.palette);
+            let name = self
+                .t3_header_thread()
+                .map(|t| t.title.clone())
+                .or_else(|| {
+                    self.t3_pins()
+                        .into_iter()
+                        .find(|p| Some(p.id) == pin)
+                        .map(|p| p.name())
+                });
+            panel.panel.set_title(name.as_deref().unwrap_or("T3 Code"));
+        }
+        let changed = self.continuity.chat != Some(kind);
+        self.continuity.chat = Some(kind);
+        if matches!(self.side_kind, SideKind::T3(_) | SideKind::T3Launcher) {
+            self.side_kind = kind;
+        }
+        if changed || pin.is_some() {
+            self.layout_dock();
+            self.remember_layout();
+        }
+        self.render_t3_menu();
+    }
+
+    fn refresh_chat_pins(&mut self) {
+        self.sync_chat_pin();
+        self.layout_dock();
+        self.update_t3_dock_context_menu();
+        self.render_t3_menu();
+        self.render_inspector();
+        self.push_page_states();
+        self.persist_session();
+    }
+
     fn unpin_t3(&mut self, id: i64) {
         if self.config.current_space == "private" {
             return;
         }
         match self.storage.unpin_t3_thread(&self.config.current_space, id) {
             Ok(true) => {
-                if self.side_open && self.side_kind == SideKind::T3(id) {
-                    self.set_side_panel(None);
+                self.t3_launcher.cached.retain(|(key, _)| *key != id);
+                if let Some(layout) = self.continuity.layouts.get_mut(&self.config.current_space) {
+                    if layout.pin == Some(id) {
+                        layout.pin = None;
+                    }
                 }
-                self.layout_dock();
-                self.render_inspector();
-                self.show_toast("T3 thread unpinned");
+                self.refresh_chat_pins();
+                self.show_toast("Removed from dock");
             }
-            Ok(false) => {}
-            Err(_) => self.show_toast("Could not unpin the T3 thread"),
+            Ok(false) => self.render_t3_menu(),
+            Err(_) => self.show_toast("Could not unpin the T3 chat"),
+        }
+    }
+
+    // Keep at most three inactive chats in this workspace. Never copy editor contents.
+    fn park_pinned_chat(&mut self, next: &url::Url) {
+        let Some(id) = self.current_chat_pin() else {
+            return;
+        };
+        if self.visible_chat_url().as_ref() == Some(next) {
+            return;
+        }
+        if let Some(panel) = self.t3_panel.take() {
+            self.t3_launcher.cached.retain(|(key, _)| *key != id);
+            self.t3_launcher.cached.push((id, panel));
+            if self.t3_launcher.cached.len() > 3 {
+                self.t3_launcher.cached.remove(0);
+            }
         }
     }
 
@@ -104,6 +186,24 @@ impl BrowserController {
         let store_id = self
             .storage
             .t3_store_identifier(&link, &uuid::Uuid::new_v4().to_string())?;
+        let target = link.web_url();
+        // Take the destination first so returning to the oldest chat never evicts it.
+        let cached = self
+            .t3_launcher
+            .cached
+            .iter()
+            .position(|(key, _)| *key == id)
+            .map(|index| self.t3_launcher.cached.remove(index).1);
+        self.park_pinned_chat(&target);
+        if let Some(cached) = cached {
+            if cached.store_id == store_id
+                && unsafe { cached.panel.web_view.URL() }
+                    .and_then(|u| u.absoluteString())
+                    .is_some_and(|s| s.to_string() == target.as_str())
+            {
+                self.t3_panel = Some(cached);
+            }
+        }
         if self
             .t3_panel
             .as_ref()
@@ -135,6 +235,7 @@ impl BrowserController {
         }
         if let Some(t3) = &self.t3_panel {
             t3.panel.set_title(&pin.name());
+            t3.panel.set_pin_state(true, &self.palette);
         }
         self.refresh_t3_branch();
         self.refresh_project();
@@ -148,12 +249,33 @@ impl BrowserController {
         } else {
             self.set_side_panel(Some(kind));
         }
-        self.t3_panel
-            .as_ref()
-            .is_some_and(|t3| unsafe { t3.panel.web_view.loadRequest(request) }.is_some())
+        let Some(t3) = self.t3_panel.as_ref() else {
+            return false;
+        };
+        if unsafe { t3.panel.web_view.URL() }.is_some_and(|url| Some(url) == request.URL()) {
+            self.focus_side_panel();
+            self.sync_chat_pin();
+            self.mark_displayed_agent_read();
+            return true;
+        }
+        unsafe { t3.panel.web_view.loadRequest(request) }.is_some()
     }
 
     fn open_t3_pin(&mut self, id: i64) {
+        if self.continuity.chat == Some(SideKind::T3(id))
+            && resolve_t3_pin(&self.storage, &self.config.current_space, id).is_ok_and(
+                |(_, link)| {
+                    self.t3_panel
+                        .as_ref()
+                        .and_then(|p| unsafe { p.panel.web_view.URL() })
+                        .and_then(|url| url.absoluteString())
+                        .is_some_and(|s| s.to_string() == link.web_url().as_str())
+                },
+            )
+        {
+            self.return_chat();
+            return;
+        }
         match self.prepare_t3(id) {
             Ok(request) => {
                 self.open_t3_request(id, &request);
@@ -315,6 +437,7 @@ impl BrowserController {
         if let Some(picker) = self.inspector.picking.take() {
             picker.cancel();
         }
+        self.inspector.point_edit=false;
         self.inspector.capture = None;
         self.inspector.status = status;
     }
@@ -401,6 +524,13 @@ impl BrowserController {
                 {
                     c.inspector.status = "The page changed. Pick an element again.";
                 } else if let Some(capture) = capture {
+                    if std::mem::take(&mut c.inspector.point_edit) {
+                        let evidence = capture.handoff();
+                        c.inspector.capture = Some(InspectorPick {source:source.clone(),capture});
+                        c.render_inspector();
+                        c.open_handoff(vec![("dom".into(),evidence)]);
+                        return;
+                    }
                     c.inspector.capture = Some(InspectorPick {
                         source: source.clone(),
                         capture,
@@ -545,6 +675,7 @@ pub fn on_inspector_message(view: &WKWebView, message: crate::inspector::Message
         }
         if matches!(message, Message::Ready) {
             panel.ready = true;
+            install_drawer_escape(view, "#menu:not([hidden]), #tree input:focus, #side .edit-inline:focus");
             c.render_inspector();
             return;
         }
@@ -562,6 +693,14 @@ pub fn on_inspector_message(view: &WKWebView, message: crate::inspector::Message
             Message::Close => c.set_side_panel(None),
             Message::ResetViewport => c.set_inspector_viewport(None, None),
             Message::Viewport { width, height } => c.set_inspector_viewport(width, height),
+            Message::Handoff { doc, sections } => {
+                let current_doc = c.current_inspector_source().map(|(source, _)| {
+                    format!("{}:{:x}:{}", source.tab_id, source.web_view, source.document_generation)
+                });
+                if current_doc.as_deref() == Some(&doc) {
+                    c.open_handoff(sections);
+                }
+            }
             Message::CopyToT3 { pin_id, context } => {
                 c.copy_inspector_to_t3(&pin_id, context.as_deref())
             }

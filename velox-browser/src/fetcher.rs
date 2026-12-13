@@ -137,11 +137,17 @@ pub const YT_SUBS_JS: &str = r#"function () {
 /// X unread notifications / messages as `{"n":3,"dm":1}` (empty when signed out).
 pub const X_BADGE_JS: &str = r#"function () {
   const ct0 = (document.cookie.match(/(?:^|; )ct0=([^;]+)/) || [])[1];
-  if (!ct0) { window.__vxRes = ''; return; }
+  if (!ct0) { window.__vxRes = JSON.stringify({signedOut:true}); return; }
   fetch('/i/api/2/badge_count/badge_count.json?supports_ntab_urt=1', { credentials: 'include', headers: {
     authorization: 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
     'x-csrf-token': ct0, 'x-twitter-active-user': 'yes', 'x-twitter-auth-type': 'OAuth2Session' } })
     .then(r => r.ok ? r.json() : null)
-    .then(j => { window.__vxRes = j ? JSON.stringify({ n: j.ntab_unread_count || 0, dm: j.dm_unread_count || 0 }) : ''; })
+    .then(j => {
+      if (!j) { window.__vxRes = ''; return; }
+      const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+      const n = count(j.ntab_unread_count);
+      const dm = count(j.chat_unread_count) ?? count(j.dm_unread_count);
+      window.__vxRes = JSON.stringify({ n, dm, updated: Date.now() });
+    })
     .catch(() => { window.__vxRes = ''; });
 }"#;

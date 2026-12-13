@@ -15,6 +15,7 @@ use objc2_web_kit::{
     WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use serde::{Deserialize, Serialize};
+use velox_core::git::{DiffSide, FileAction, FileDiff, PrDraft};
 
 const SCHEME: &str = "velox-changes";
 const PANEL_URL: &str = "velox-changes://panel/index.html";
@@ -28,7 +29,19 @@ pub enum Message {
     Ready,
     Refresh,
     Close,
-    Diff { path: String },
+    Diff { path: String, side: DiffSide, revision: String },
+    OpenCode { path: String, side: Option<DiffSide>, revision: String },
+    FileAction { path: String, side: DiffSide, revision: String, action: FileAction, hunk: Option<usize> },
+    Commit { revision: String, message: String, amend: bool },
+    Push { revision: String },
+    Fetch { revision: String },
+    Pull { revision: String },
+    PreparePr { revision: String },
+    CreatePr { revision: String, title: String, body: String },
+    PrStatus { revision: String },
+    OpenPr,
+    OpenFiles,
+    Handoff { path: Option<String>, side: Option<DiffSide>, revision: Option<String> },
     Switch { branch: String },
     CreateBranch { name: String },
     LinkRepo,
@@ -61,6 +74,10 @@ pub struct State<'a> {
     pub status: Option<&'a velox_core::git::Status>,
     pub branches: &'a [velox_core::git::Branch],
     pub pins: Vec<Pin>,
+    pub generation: u64,
+    pub pr_draft: Option<&'a PrDraft>,
+    pub pr_status: Option<&'a serde_json::Value>,
+    pub pr_checked: bool,
 }
 
 /// Text the user reviewed in the panel before it goes to a T3 thread.
@@ -151,7 +168,7 @@ define_class!(
                 let values = [
                     NSString::from_str("text/html; charset=utf-8"),
                     NSString::from_str(
-                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+                        "default-src 'none'; script-src 'nonce-velox-local'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
                     ),
                 ];
                 let headers = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &values);
@@ -202,14 +219,14 @@ pub fn render(view: &WKWebView, state: &State<'_>) {
     }
 }
 
-pub fn render_diff(view: &WKWebView, path: &str, result: &Result<String, String>) {
-    let (ok, text) = match result {
-        Ok(t) => (true, t.as_str()),
-        Err(e) => (false, e.as_str()),
+pub fn render_diff(view: &WKWebView, generation: u64, path: &str, side: DiffSide, result: &Result<FileDiff, String>) {
+    let (diff, error) = match result {
+        Ok(diff) => (Some(diff), None),
+        Err(error) => (None, Some(error)),
     };
-    if let (Ok(path), Ok(text)) = (serde_json::to_string(path), serde_json::to_string(text)) {
-        crate::webview::run_js_void(view, &format!("window.veloxChangesDiff?.({path}, {ok}, {text})"));
-    }
+    crate::files::render(view, "veloxChangesDiff", &serde_json::json!({
+        "generation": generation, "path": path, "side": side, "diff": diff, "error": error,
+    }));
 }
 
 #[cfg(test)]

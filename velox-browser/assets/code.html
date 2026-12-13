@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en" data-dark data-boot>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Code</title>
+<style>
+:root{color-scheme:dark;--fg:#e4e4ea;--muted:#a1a1aa;--edge:#ffffff12;--card:#ffffff06;--hover:#ffffff10;--surface:#18181b;--accent:#3b87ff;--kw:#c4a4e8;--str:#a4c99c;--num:#e5b180;--comment:#9a9aa6;--tag:#8fbded;--del:#f2a4a4}
+:root:not([data-dark]){color-scheme:light;--fg:#202026;--muted:#676774;--edge:#00000012;--card:#00000004;--hover:#00000010;--surface:#fafafa;--kw:#713499;--str:#356729;--num:#8c4b14;--comment:#636373;--tag:#215e9a;--del:#a73030}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden}
+:root[data-boot] body{visibility:hidden}
+body{font:13px -apple-system,BlinkMacSystemFont,sans-serif;color:var(--fg);padding:8px}
+.shell{height:100%;display:flex;flex-direction:column;border:1px solid var(--edge);background:var(--card);border-radius:12px;overflow:hidden}
+:root[data-opaque] .shell{background:var(--surface)}
+header,.tools,.find,.notice{display:flex;align-items:center;gap:6px;padding:7px 10px}
+header,.find{border-bottom:1px solid var(--edge)}
+#path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+button,input{font:inherit;color:inherit}
+button{border:0;background:transparent;border-radius:8px;cursor:pointer}
+button:hover{background:var(--hover);color:#fff}
+:root:not([data-dark]) button:hover{color:#111}
+button:focus-visible,input:focus-visible,#viewport:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+button:disabled{opacity:.42;cursor:default}
+button[aria-pressed=true]{color:var(--accent);background:var(--hover)}
+.icon{display:inline-grid;place-items:center;width:29px;height:29px;padding:4px;color:var(--muted)}
+.tools{flex-wrap:wrap;border-bottom:1px solid var(--edge)}
+.tools button{display:inline-flex;align-items:center;gap:5px;padding:5px 6px;color:var(--muted);font-size:12px}
+.tools button:hover{color:var(--fg)}
+.find input{min-width:0;flex:1;border:0;background:var(--hover);height:30px;border-radius:8px;padding:0 8px}
+#counter,.notice{font-size:12px;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+#viewport{min-height:0;flex:1;overflow:auto;position:relative;font:12px/20px ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:4}
+#spacer{position:relative;min-width:100%}
+#rows{position:absolute;left:0;right:0}
+.line{display:flex;min-width:max-content;height:20px;white-space:pre}
+.number{width:6.5ch;flex:none;text-align:right;padding-right:1.5ch;color:var(--muted);user-select:none;font-variant-numeric:tabular-nums}
+.source{padding-right:1ch;user-select:text}
+.line.current{background:var(--hover);box-shadow:inset 2px 0 var(--accent)}
+.kw,.diff-hunk{color:var(--kw)}
+.str,.diff-add{color:var(--str)}
+.num{color:var(--num)}
+.comment{color:var(--comment)}
+.tag{color:var(--tag)}
+.diff-remove{color:var(--del)}
+mark{background:var(--hover);color:inherit;text-decoration:underline;text-decoration-color:var(--accent)}
+mark.current{background:var(--accent);color:#101522}
+</style>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="search" viewBox="-3 -3 30 30"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></symbol>
+<symbol id="list-ordered" viewBox="-3 -3 30 30"><path d="M11 5h10" /><path d="M11 12h10" /><path d="M11 19h10" /><path d="M4 4h1v5" /><path d="M4 9h2" /><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02" /></symbol>
+<symbol id="wrap-text" viewBox="-3 -3 30 30"><path d="m16 16-3 3 3 3" /><path d="M3 12h14.5a1 1 0 0 1 0 7H13" /><path d="M3 19h6" /><path d="M3 5h18" /></symbol>
+<symbol id="x" viewBox="-3 -3 30 30"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+<symbol id="square-arrow-out-up-right" viewBox="-3 -3 30 30"><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6" /><path d="m21 3-9 9" /><path d="M15 3h6v6" /></symbol>
+<symbol id="i-send" viewBox="-3 -3 30 30"><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" /><path d="m21.854 2.147-10.94 10.939" /></symbol>
+<symbol id="chevron-up" viewBox="-3 -3 30 30"><path d="m18 15-6-6-6 6" /></symbol>
+<symbol id="chevron-down" viewBox="-3 -3 30 30"><path d="m6 9 6 6 6-6" /></symbol>
+</defs></svg>
+<div class="shell">
+  <header>
+    <strong id="path" dir="ltr">Code</strong>
+    <button class="icon" id="find" title="Find in file (⌘F)" aria-label="Find in file"><svg><use href="#search"/></svg></button>
+    <button class="icon" id="goto" title="Go to line (⌘G)" aria-label="Go to line"><svg><use href="#list-ordered"/></svg></button>
+    <button class="icon" id="wrap" aria-pressed="false" title="Word wrap" aria-label="Word wrap"><svg><use href="#wrap-text"/></svg></button>
+    <button class="icon" id="close" title="Close (Esc)" aria-label="Close"><svg><use href="#x"/></svg></button>
+  </header>
+  <div class="tools">
+    <button id="editor"><svg aria-hidden="true"><use href="#square-arrow-out-up-right"/></svg>Open in editor</button>
+    <button id="send" disabled><svg aria-hidden="true"><use href="#i-send"/></svg>Send selection to agent</button>
+  </div>
+  <div class="find" id="find-bar" hidden>
+    <input id="query" type="search" placeholder="Find in file…" aria-label="Find text" maxlength="160" spellcheck="false">
+    <span id="counter" role="status"></span>
+    <button class="icon" id="previous" title="Previous match" aria-label="Previous match"><svg><use href="#chevron-up"/></svg></button>
+    <button class="icon" id="next" title="Next match" aria-label="Next match"><svg><use href="#chevron-down"/></svg></button>
+  </div>
+  <form class="find" id="line-bar" hidden>
+    <input id="line-number" type="number" min="1" placeholder="Line number…" aria-label="Line number">
+    <button type="submit">Go</button>
+  </form>
+  <div class="notice" role="status" id="notice">Loading file…</div>
+  <div id="viewport" tabindex="0" aria-label="Read-only code">
+    <div id="spacer"><div id="rows"></div></div>
+  </div>
+</div>
+<script nonce="velox-local">
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const post = (kind, args = {}) => window.webkit?.messageHandlers?.veloxFiles?.postMessage(JSON.stringify({kind, ...args}));
+  const viewport = $('viewport');
+  const spacer = $('spacer');
+  const rows = $('rows');
+  const rowHeight = 20;
+  const scrollLimit = 8000000;
+  let doc, lines = [], offsets = null, cuts = new Map(), total = 0, widest = 0, rendered = '', charWidth = 7.2;
+  let wrap = false, focusLine = -1, matches = [], activeMatch = -1, needle = '', pattern = null, frame = 0, searchTimer;
+  const keywords = {
+    javascript:'async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof interface let new null of private protected public readonly return static super switch this throw true try type typeof undefined var void while yield',
+    rust:'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while',
+    python:'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return True try while with yield',
+    sql:'add all alter and as asc begin between by case create cross database default delete desc distinct drop else end exists false from full group having in index inner insert into is join left like limit not null offset on or order outer primary references right select set table then true union unique update values when where with',
+    json:'true false null',
+    toml:'true false',
+    yaml:'true false null yes no',
+  };
+  const sets = Object.fromEntries(Object.entries(keywords).map(([name, text]) => [name, new Set(text.split(' '))]));
+  sets.jsx = sets.javascript;
+  const comments = {javascript:'//', jsx:'//', rust:'//', python:'#', toml:'#', yaml:'#', sql:'--'};
+  const tokenPattern = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)\b|[A-Za-z_$][\w$-]*|\S/g;
+  function tokens(line) {
+    const language = doc.language;
+    if (language === 'text' || line.length > 12000) return [[line, '']];
+    if (language === 'diff') {
+      const cls = line.startsWith('@@') ? 'diff-hunk' : /^\+[^+]/.test(line) || line === '+' ? 'diff-add' :
+        /^-[^-]/.test(line) || line === '-' ? 'diff-remove' : /^(diff |index |--- |\+\+\+ )/.test(line) ? 'comment' : '';
+      return [[line, cls]];
+    }
+    if (language === 'markdown' && /^\s*(?:#{1,6}\s|>|\`\`\`|~~~)/.test(line)) return [[line, 'kw']];
+    if (language === 'html') {
+      const parts = line.split(/(<!--.*?(?:-->|$)|<\/?[\w:-]+|\/?>|"[^"]*"|'[^']*')/);
+      return parts.map((part, i) => [part, i % 2 ? (part.startsWith('<!--') ? 'comment' : /^["']/.test(part) ? 'str' : 'tag') : '']);
+    }
+    const result = [];
+    let last = 0;
+    for (const match of line.matchAll(tokenPattern)) {
+      const index = match.index;
+      const word = match[0];
+      if (index > last) result.push([line.slice(last, index), '']);
+      if ((comments[language] && line.startsWith(comments[language], index)) ||
+          (['javascript','jsx','rust','css','sql'].includes(language) && line.startsWith('/*', index))) {
+        result.push([line.slice(index), 'comment']);
+        return result;
+      }
+      const key = language === 'sql' ? word.toLowerCase() : word;
+      const cls = /^["'`]/.test(word) ? 'str' : /^\d/.test(word) ? 'num' : sets[language]?.has(key) ? 'kw' :
+        (['css','yaml','toml'].includes(language) && /^[\w-]+$/.test(word) && /^\s*[:=]/.test(line.slice(index + word.length))) ? 'tag' :
+        ((language === 'javascript' || language === 'jsx') && /^[A-Z]/.test(word)) ||
+        (language === 'jsx' && /^[a-z]/i.test(word) && (line[index - 1] === '<' || line.slice(index - 2, index) === '</')) ? 'tag' : '';
+      result.push([word, cls]);
+      last = index + word.length;
+    }
+    if (last < line.length) result.push([line.slice(last), '']);
+    return result;
+  }
+
+  function wrapCuts(line, columns) {
+    if (line.length <= columns && !/[\t\u2000-\uFFFF]/.test(line)) return null;
+    const boundaries = [0];
+    let start = 0, at = 0, width = 0, whitespace = 0;
+    while (at < line.length) {
+      const codePoint = line.codePointAt(at);
+      const size = codePoint > 0xffff ? 2 : 1;
+      const cells = codePoint === 9 ? 4 - width % 4 : codePoint >= 0x3000 ? 2 : 1;
+      if (width + cells > columns) {
+        const boundary = whitespace > start ? whitespace : at;
+        boundaries.push(boundary);
+        start = at = boundary;
+        width = 0;
+        whitespace = 0;
+      } else {
+        width += cells;
+        at += size;
+        if (codePoint === 9 || codePoint === 32) whitespace = at;
+      }
+    }
+    if (boundaries.length === 1) return null;
+    boundaries.push(line.length);
+    return boundaries;
+  }
+  function buildLayout() {
+    const font = getComputedStyle(viewport).font;
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = font;
+    charWidth = context.measureText('M').width || 7.2;
+    const columns = Math.max(8, Math.floor(viewport.clientWidth / charWidth) - 9);
+    offsets = wrap ? new Uint32Array(lines.length + 1) : null;
+    cuts = new Map();
+    if (offsets) {
+      for (let i = 0; i < lines.length; i++) {
+        const boundaries = wrapCuts(lines[i], columns);
+        if (boundaries) cuts.set(i, boundaries);
+        offsets[i + 1] = offsets[i] + (boundaries ? boundaries.length - 1 : 1);
+      }
+    }
+    total = offsets ? offsets[lines.length] : lines.length;
+    spacer.style.height = Math.min(total * rowHeight, scrollLimit) + 'px';
+    spacer.style.width = wrap ? '100%' : Math.min(32000000, (widest + 8) * charWidth) + 'px';
+    rendered = '';
+    paint();
+  }
+  const realTop = () => {
+    const logical = total * rowHeight - viewport.clientHeight;
+    const physical = spacer.offsetHeight - viewport.clientHeight;
+    return physical > 0 ? Math.max(0, viewport.scrollTop * logical / physical) : 0;
+  };
+  function logicalLine(row) {
+    if (!offsets) return row;
+    let low = 0, high = lines.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (offsets[mid + 1] <= row) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  function scrollToLine(line) {
+    if (!lines.length) return;
+    focusLine = Math.max(0, Math.min(line, lines.length - 1));
+    const match = matches[activeMatch];
+    const boundaries = cuts.get(focusLine);
+    const wrappedMatch = boundaries && match?.line === focusLine
+      ? Math.max(0, boundaries.findIndex((boundary) => boundary > match.offset) - 1) : 0;
+    const offset = (offsets ? offsets[focusLine] + wrappedMatch : focusLine) * rowHeight;
+    const logical = total * rowHeight - viewport.clientHeight;
+    const physical = spacer.offsetHeight - viewport.clientHeight;
+    viewport.scrollTop = logical > 0 ? Math.max(0, offset - 30) * physical / logical : 0;
+    if (!wrap && match?.line === focusLine) {
+      const measure = document.createElement('canvas').getContext('2d');
+      measure.font = getComputedStyle(viewport).font;
+      const x = measure.measureText(lines[focusLine].slice(0, match.offset) + '000000').width;
+      if (x < viewport.scrollLeft || x > viewport.scrollLeft + viewport.clientWidth - 30) viewport.scrollLeft = Math.max(0, x - 65);
+    }
+    rendered = '';
+    paint();
+  }
+  function lineMatches(line, start = 0, end = line.length) {
+    if (!pattern) return [];
+    const positions = [];
+    // Include a match that starts just before this rendered segment.
+    const from = Math.max(0, start - needle.length + 1);
+    pattern.lastIndex = from;
+    let match;
+    while ((match = pattern.exec(line)) && match.index < end) positions.push(match.index);
+    return positions;
+  }
+  function codeCell(lineIndex, start, end, run, matchedOffsets) {
+    const cell = document.createElement('span');
+    cell.className = 'source';
+    let tokenStart = 0;
+    const selected = matches[activeMatch];
+    let matchIndex = 0;
+    while (matchedOffsets[matchIndex] + needle.length <= start) matchIndex++;
+    for (const [text, cls] of run) {
+      const tokenEnd = tokenStart + text.length;
+      let from = Math.max(start, tokenStart);
+      const to = Math.min(end, tokenEnd);
+      if (from < to) {
+        const node = cls ? document.createElement('span') : cell;
+        if (cls) { node.className = cls; cell.append(node); }
+        while (from < to) {
+          const index = matchedOffsets[matchIndex] ?? Infinity;
+          const finish = index + needle.length;
+          if (from >= index && from < finish) {
+            const mark = document.createElement('mark');
+            mark.classList.toggle('current', selected?.line === lineIndex && selected.offset === index);
+            mark.textContent = text.slice(from - tokenStart, Math.min(to, finish) - tokenStart);
+            node.append(mark);
+            from = Math.min(to, finish);
+            if (from === finish) matchIndex++;
+          } else {
+            const next = Math.min(to, index);
+            node.append(document.createTextNode(text.slice(from - tokenStart, next - tokenStart)));
+            from = next;
+          }
+        }
+      }
+      tokenStart = tokenEnd;
+      if (tokenStart >= end) break;
+    }
+    return cell;
+  }
+  function paint() {
+    frame = 0;
+    if (!doc?.text && !lines.length) { rows.textContent = ''; return; }
+    const top = realTop();
+    const first = Math.max(0, Math.floor(top / rowHeight) - 14);
+    const last = Math.min(total, Math.ceil((top + viewport.clientHeight) / rowHeight) + 14);
+    rows.style.top = (first * rowHeight - top + viewport.scrollTop) + 'px';
+    const horizontal = !wrap && widest > 12000 ? Math.floor(viewport.scrollLeft / (charWidth * 96)) * 96 : 0;
+    const key = first + ':' + last + ':' + horizontal;
+    if (key === rendered) return;
+    rendered = key;
+    const parent = document.createDocumentFragment();
+    let lineIndex = -1, run;
+    for (let row = first; row < last; row++) {
+      const logical = logicalLine(row);
+      const line = lines[logical];
+      if (logical !== lineIndex) {
+        lineIndex = logical;
+        run = tokens(line);
+      }
+      const part = wrap ? row - offsets[logical] : 0;
+      const item = document.createElement('div');
+      item.className = 'line';
+      item.classList.toggle('current', lineIndex === focusLine);
+      item.dataset.line = lineIndex + 1;
+      const number = document.createElement('span');
+      number.className = 'number';
+      number.setAttribute('aria-hidden', 'true');
+      if (!part) number.textContent = lineIndex + 1;
+      const boundaries = cuts.get(lineIndex);
+      const virtualColumns = !wrap && line.length > 12000;
+      const start = boundaries ? boundaries[part] : virtualColumns ? Math.min(line.length, horizontal) : 0;
+      const end = boundaries ? boundaries[part + 1] : virtualColumns
+        ? Math.min(line.length, start + Math.ceil(viewport.clientWidth / charWidth) + 192) : line.length;
+      const cell = codeCell(lineIndex, start, end, run, lineMatches(line, start, end));
+      if (virtualColumns && start) cell.style.paddingLeft = start * charWidth + 'px';
+      item.append(number, cell);
+      parent.append(item);
+    }
+    rows.replaceChildren(parent);
+  }
+  window.veloxCodeState = (state) => {
+    document.documentElement.toggleAttribute('data-dark', state.dark);
+    document.documentElement.toggleAttribute('data-opaque', state.opaque);
+    document.documentElement.removeAttribute('data-boot');
+    clearTimeout(searchTimer);
+    doc = state.document;
+    $('path').textContent = doc ? doc.path + (doc.language === 'diff' ? ' · Diff' : '') : 'Code';
+    $('path').title = doc?.path || '';
+    $('notice').textContent = doc ? doc.notice || '' : 'Loading file…';
+    $('notice').hidden = !$('notice').textContent;
+    const hasText = typeof doc?.text === 'string';
+    $('find').disabled = $('goto').disabled = $('wrap').disabled = !hasText;
+    $('editor').disabled = !doc;
+    $('find-bar').hidden = $('line-bar').hidden = true;
+    $('query').value = needle = '';
+    pattern = null;
+    activeMatch = focusLine = -1;
+    matches = [];
+    lines = hasText ? doc.text.split(/\r?\n/) : [];
+    widest = lines.reduce((max, line) => Math.max(max, line.length + (line.match(/\t/g)?.length || 0) * 3), 0);
+    $('line-number').max = lines.length;
+    viewport.scrollTop = viewport.scrollLeft = 0;
+    buildLayout();
+    updateSelection();
+  };
+  function scan() {
+    needle = $('query').value;
+    pattern = needle ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : null;
+    matches = [];
+    if (needle) lines.forEach((line, i) => {
+      for (const offset of lineMatches(line)) matches.push({line: i, offset});
+    });
+    activeMatch = matches.length ? 0 : -1;
+    $('counter').textContent = matches.length ? '1 of ' + matches.length : needle ? 'No matches' : '';
+    if (activeMatch >= 0) scrollToLine(matches[activeMatch].line);
+    else { rendered = ''; paint(); }
+  }
+  function step(direction) {
+    if (!matches.length) return;
+    activeMatch = (activeMatch + direction + matches.length) % matches.length;
+    $('counter').textContent = (activeMatch + 1) + ' of ' + matches.length;
+    scrollToLine(matches[activeMatch].line);
+  }
+  function focusTool(show, hide, input) {
+    if (!lines.length) return;
+    $(show).hidden = false;
+    $(hide).hidden = true;
+    $(input).focus();
+    $(input).select();
+  }
+  window.veloxCodeFind = () => focusTool('find-bar', 'line-bar', 'query');
+  window.veloxCodeGoto = () => focusTool('line-bar', 'find-bar', 'line-number');
+  $('find').addEventListener('click', window.veloxCodeFind);
+  $('goto').addEventListener('click', window.veloxCodeGoto);
+  $('next').addEventListener('click', () => step(1));
+  $('previous').addEventListener('click', () => step(-1));
+  $('query').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(scan, 100); });
+  $('query').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
+  });
+  $('line-bar').addEventListener('submit', (event) => {
+    event.preventDefault();
+    scrollToLine(Number($('line-number').value) - 1);
+    $('line-bar').hidden = true;
+    viewport.focus({preventScroll:true});
+  });
+  $('wrap').addEventListener('click', () => {
+    const line = logicalLine(Math.floor(realTop() / rowHeight));
+    wrap = !wrap;
+    $('wrap').setAttribute('aria-pressed', String(wrap));
+    if (wrap) viewport.scrollLeft = 0;
+    buildLayout();
+    scrollToLine(line);
+  });
+  $('close').addEventListener('click', () => post('close'));
+  $('editor').addEventListener('click', () => {
+    if (doc) post('code-editor', {document: doc.id, line: (focusLine >= 0 ? focusLine : logicalLine(Math.floor(realTop() / rowHeight))) + 1});
+  });
+  function selection() {
+    const selected = window.getSelection();
+    if (!selected || selected.isCollapsed || !selected.rangeCount || !rows.contains(selected.anchorNode) || !rows.contains(selected.focusNode)) return null;
+    const range = selected.getRangeAt(0);
+    const line = (node) => Number((node.nodeType === 1 ? node : node.parentElement)?.closest('.line')?.dataset.line);
+    const first = line(range.startContainer), last = line(range.endContainer);
+    const text = selected.toString().slice(0, 4000);
+    return first && last && text.trim() ? {first, last, text} : null;
+  }
+  function updateSelection() { $('send').disabled = !selection(); }
+  document.addEventListener('selectionchange', updateSelection);
+  $('send').addEventListener('mousedown', (event) => event.preventDefault());
+  $('send').addEventListener('click', () => {
+    const selected = selection();
+    if (doc && selected) post('send-selection-to-agent', {document: doc.id, ...selected});
+  });
+  viewport.addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(paint); });
+  new ResizeObserver(buildLayout).observe(viewport);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    if (!$('find-bar').hidden || !$('line-bar').hidden) {
+      $('find-bar').hidden = $('line-bar').hidden = true;
+      viewport.focus({preventScroll:true});
+    } else {
+      post('close');
+    }
+  });
+  post('ready');
+})();
+</script>
+</body>
+</html>

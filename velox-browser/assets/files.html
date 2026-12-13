@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en" data-dark data-boot>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace files</title>
+<style>
+:root{color-scheme:dark;--fg:#ededf0;--muted:#a1a1aa;--edge:#ffffff12;--card:#ffffff06;--hover:#ffffff0f;--surface:#18181bee;--accent:#3b87ff;--mod:#e5ba79;--new:#8ac49d}
+:root:not([data-dark]){color-scheme:light;--fg:#17171a;--muted:#666671;--edge:#00000012;--card:#00000004;--hover:#0000000d;--surface:#fafafaf2;--mod:#845519;--new:#267444}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden}
+:root[data-boot] body{visibility:hidden}
+body{font:13px -apple-system,BlinkMacSystemFont,sans-serif;color:var(--fg);padding:0}
+/* The panel sits straight on the drawer's glass, like the other side panels: no card. */
+.shell{height:100%;min-height:0;display:flex;flex-direction:column;border:0;background:transparent;border-radius:0;overflow:hidden}
+:root[data-opaque] .shell{background:transparent}
+body.quick .shell{border:1px solid var(--edge)}
+body.quick{display:grid;align-items:start;justify-items:center;padding-top:min(16vh,120px);background:#0005}
+.quick .shell{width:min(520px,calc(100vw - 24px));height:auto;max-height:calc(84vh - 16px);background:var(--surface);backdrop-filter:blur(26px);border-radius:14px;box-shadow:0 12px 50px #0005}
+header,.toolbar,footer,.editor{display:flex;align-items:center;gap:8px;padding:8px 10px}
+header{border-bottom:1px solid var(--edge)}
+header strong{flex:1}
+.toolbar{flex-wrap:wrap}
+.quick .toolbar{padding:10px}
+svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+button,input{font:inherit;color:inherit}
+button{border:0;background:transparent;border-radius:8px;cursor:pointer}
+button:hover{background:var(--hover);color:#fff}
+:root:not([data-dark]) button:hover{color:#111}
+button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.icon{display:inline-grid;place-items:center;width:29px;height:29px;padding:4px;color:var(--muted)}
+.search{display:flex;align-items:center;flex:1;gap:7px;min-width:125px;border-radius:8px;background:var(--hover);padding:0 8px;color:var(--muted)}
+.search input,.editor input{border:0;background:transparent;height:34px;min-width:0;width:100%;outline:none;color:var(--fg)}
+.search:focus-within{box-shadow:inset 0 0 0 1px var(--accent)}
+.check,footer,.secondary,.notice{font-size:12px;color:var(--muted)}
+.check{display:flex;align-items:center;gap:5px;cursor:pointer}
+input[type=checkbox]{accent-color:var(--accent)}
+#list{overflow:auto;min-height:0;padding:0 6px 6px}
+.row{height:34px;display:flex;align-items:center;gap:2px;border-radius:8px}
+.row:hover,.row.selected{background:var(--hover)}
+.row.selected{box-shadow:inset 2px 0 var(--accent)}
+.file{height:100%;min-width:0;display:flex;align-items:center;text-align:left;gap:7px;flex:1;padding:0 6px}
+.file span,.file small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file small{color:var(--muted);font-size:11px;direction:rtl;margin-left:auto}
+.file svg,.actions{color:var(--muted)}
+.row[data-marker=modified] .name{color:var(--mod)}
+.row[data-marker=new] .name{color:var(--new)}
+.row[data-marker=ignored] .name{color:var(--muted)}
+.actions{display:flex;opacity:0}
+.row:hover .actions,.row:focus-within .actions{opacity:1}
+.notice{padding:9px 10px;overflow-wrap:anywhere}
+.editor{border-top:1px solid var(--edge)}
+.editor input{flex:1;background:var(--hover);border-radius:7px;padding:0 8px}
+.editor button{padding:6px 8px;background:var(--hover)}
+footer{border-top:1px solid var(--edge)}
+kbd{font:inherit;color:var(--fg)}
+</style>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="settings" viewBox="-3 -3 30 30"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></symbol>
+<symbol id="refresh-cw" viewBox="-3 -3 30 30"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
+<symbol id="x" viewBox="-3 -3 30 30"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></symbol>
+<symbol id="search" viewBox="-3 -3 30 30"><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></symbol>
+<symbol id="folder" viewBox="-3 -3 30 30"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></symbol>
+<symbol id="folder-open" viewBox="-3 -3 30 30"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" /></symbol>
+<symbol id="file-code" viewBox="-3 -3 30 30"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 12.5 8 15l2 2.5" /><path d="m14 12.5 2 2.5-2 2.5" /></symbol>
+<symbol id="square-arrow-out-up-right" viewBox="-3 -3 30 30"><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6" /><path d="m21 3-9 9" /><path d="M15 3h6v6" /></symbol>
+<symbol id="folder-search" viewBox="-3 -3 30 30"><path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1" /><path d="m21 21-1.9-1.9" /><circle cx="17" cy="17" r="3" /></symbol>
+<symbol id="copy" viewBox="-3 -3 30 30"><rect width="14" height="14" x="8" y="8" rx="2" ry="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></symbol>
+</defs></svg>
+<div class="shell" id="shell" aria-label="Workspace files">
+  <header id="head">
+    <strong>Files</strong>
+    <button class="icon" id="editor-settings" type="button" aria-label="Configure editor" title="Configure editor"><svg><use href="#settings"/></svg></button>
+    <button class="icon" id="refresh" type="button" aria-label="Refresh files" title="Refresh files"><svg><use href="#refresh-cw"/></svg></button>
+    <button class="icon" id="close" type="button" aria-label="Close" title="Close (Esc)"><svg><use href="#x"/></svg></button>
+  </header>
+  <div class="toolbar">
+    <label class="search"><svg aria-hidden="true"><use href="#search"/></svg><input id="query" type="search" aria-label="Find a workspace file" placeholder="Find a file…" maxlength="200" spellcheck="false" autocomplete="off"></label>
+    <label class="check" id="ignore-label"><input id="ignored" type="checkbox">Show ignored</label>
+  </div>
+  <div class="notice" role="status" id="notice" hidden></div>
+  <div id="list"></div>
+  <form class="editor" id="editor" hidden>
+    <input id="command" aria-label="Editor executable" placeholder="Editor command, e.g. code" spellcheck="false">
+    <button type="submit">Save</button>
+  </form>
+  <footer id="hints" hidden><span><kbd>↑↓</kbd> Navigate</span><span><kbd>↵</kbd> Open</span><span><kbd>⌘↵</kbd> Open in editor</span><span><kbd>esc</kbd> Close</span></footer>
+</div>
+<script nonce="velox-local">
+(() => {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const post = (kind, args = {}) => window.webkit?.messageHandlers?.veloxFiles?.postMessage(JSON.stringify({kind, ...args}));
+  const query = $('query');
+  const list = $('list');
+  const ignored = $('ignored');
+  let state, serial = 0, pending = new Map(), tree = new Map(), expanded = new Set();
+  let results = [], active = 0, searchTimer, searchError;
+  const searching = () => state?.quick || !!query.value.trim();
+  const el = (tag, cls, value) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value != null) node.textContent = value;
+    return node;
+  };
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS(svg.namespaceURI, 'use');
+    use.setAttribute('href', '#' + name);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(use);
+    return svg;
+  }
+  function request(id = 0) {
+    if (!state?.index) return;
+    const search = searching();
+    const key = search ? 'search' : id;
+    const number = ++serial;
+    pending.set(key, number);
+    if (search) post('search', {query: query.value, request: number});
+    else post('list', {id, ignored: ignored.checked, request: number});
+  }
+  window.veloxFileState = (next) => {
+    const workspaceChanged = next.generation !== state?.generation;
+    if (workspaceChanged) {
+      query.value = '';
+      tree.clear();
+      expanded.clear();
+      pending.clear();
+      results = [];
+      active = 0;
+      searchError = null;
+    }
+    state = next;
+    document.documentElement.toggleAttribute('data-dark', next.dark);
+    document.documentElement.toggleAttribute('data-opaque', next.opaque);
+    document.documentElement.removeAttribute('data-boot');
+    document.body.classList.toggle('quick', next.quick);
+    $('head').hidden = $('ignore-label').hidden = next.quick;
+    $('hints').hidden = !next.quick;
+    $('shell').setAttribute('aria-label', next.quick ? 'Quick Open' : 'Workspace files');
+    query.placeholder = next.workspace ? 'Find a file in ' + next.workspace + '…' : 'Find a file…';
+    if ($('editor').hidden) $('command').value = next.editor;
+    if (next.index && !next.loading) {
+      request();
+      if (!searching()) expanded.forEach((id) => request(id));
+    }
+    draw();
+  };
+  window.veloxFocusFiles = () => { query.focus(); query.select(); };
+  window.veloxFileRows = ({parent, request: number, search, rows, error}) => {
+    const key = search ? 'search' : parent;
+    if (pending.get(key) !== number) return;
+    if (search) {
+      results = rows;
+      searchError = error;
+      active = Math.min(active, Math.max(0, results.length - 1));
+    } else {
+      tree.set(parent, {rows, error});
+    }
+    draw();
+  };
+  function directory(row) {
+    if (expanded.delete(row.id)) { draw(); return; }
+    expanded.add(row.id);
+    request(row.id);
+    draw();
+  }
+  function action(kind, id, label, glyph) {
+    const button = el('button', 'icon');
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.append(icon(glyph));
+    button.addEventListener('click', () => post(kind, {id}));
+    return button;
+  }
+  function renderRow(entry, depth, position = -1) {
+    const row = el('div', 'row');
+    row.dataset.marker = entry.marker;
+    row.classList.toggle('selected', position === active);
+    row.style.paddingLeft = Math.min(depth, 12) * 13 + 'px';
+    const button = el('button', 'file');
+    button.type = 'button';
+    button.title = entry.path;
+    const parts = entry.path.split('/');
+    const name = parts.pop();
+    button.append(icon(entry.directory ? (expanded.has(entry.id) ? 'folder-open' : 'folder') : 'file-code'), el('span', 'name', name));
+    if (position >= 0 && parts.length) button.append(el('small', '', parts.join('/')));
+    if (entry.directory) button.setAttribute('aria-expanded', String(expanded.has(entry.id)));
+    button.addEventListener('click', (e) => {
+      if (entry.directory) directory(entry);
+      else post(e.metaKey ? 'editor' : 'open', {id: entry.id});
+    });
+    row.append(button);
+    if (!state.quick) {
+      const actions = el('div', 'actions');
+      if (!entry.directory) actions.append(action('editor', entry.id, 'Open in editor', 'square-arrow-out-up-right'));
+      actions.append(action('reveal', entry.id, 'Reveal in Finder', 'folder-search'), action('copy', entry.id, 'Copy path', 'copy'));
+      row.append(actions);
+    }
+    return row;
+  }
+  function drawDirectory(parent, depth, target) {
+    const content = tree.get(parent);
+    if (!content) return;
+    if (content.error) target.append(el('p', 'notice', content.error));
+    for (const entry of content.rows) {
+      target.append(renderRow(entry, depth));
+      if (expanded.has(entry.id)) drawDirectory(entry.id, depth + 1, target);
+    }
+  }
+  function draw() {
+    if (!state) return;
+    const scroll = list.scrollTop;
+    const focus = document.activeElement?.closest?.('.row')?.querySelector('.file')?.title;
+    list.textContent = '';
+    if (state.index && searching()) results.forEach((entry, i) => list.append(renderRow(entry, 0, i)));
+    else if (state.index) drawDirectory(0, 0, list);
+    list.scrollTop = scroll;
+    if (focus) Array.from(list.querySelectorAll('.file')).find((button) => button.title === focus)?.focus({preventScroll:true});
+    const message = state.error || (searching() && searchError) || (!state.index && state.loading ? 'Indexing files…' :
+      state.index && !list.childElementCount ? (searching() ? 'No matching files' : 'No files to show') : '');
+    $('notice').textContent = message;
+    $('notice').hidden = !message;
+  }
+  query.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    pending.delete('search');
+    active = 0;
+    results = [];
+    searchError = null;
+    draw();
+    searchTimer = setTimeout(() => {
+      request();
+      if (!searching()) expanded.forEach((id) => request(id));
+    }, 70);
+  });
+  ignored.addEventListener('change', () => {
+    expanded.clear();
+    tree.clear();
+    pending.clear();
+    request();
+    draw();
+  });
+  query.addEventListener('keydown', (event) => {
+    if (!searching() || !results.length || event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      active = (active + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+      draw();
+      list.querySelector('.selected')?.scrollIntoView({block:'nearest'});
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      post(event.metaKey ? 'editor' : 'open', {id: results[active].id});
+    }
+  });
+  $('refresh').addEventListener('click', () => post('refresh'));
+  $('close').addEventListener('click', () => post('close'));
+  $('editor-settings').addEventListener('click', () => {
+    $('editor').hidden = !$('editor').hidden;
+    if (!$('editor').hidden) $('command').focus();
+  });
+  $('editor').addEventListener('submit', (event) => {
+    event.preventDefault();
+    post('set-editor', {command: $('command').value});
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault();
+      if (!$('editor').hidden) { $('editor').hidden = true; $('editor-settings').focus(); }
+      else post('close');
+    }
+  });
+  document.body.addEventListener('click', (event) => { if (state?.quick && event.target === document.body) post('close'); });
+  post('ready');
+})();
+</script>
+</body>
+</html>

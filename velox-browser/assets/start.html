@@ -19,34 +19,72 @@
 .vid .t { font-size: 13px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .vid .m { font-size: 11.5px; opacity: .72; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vid .d { position: absolute; top: 8px; right: 8px; padding: 1px 6px; border-radius: 7px; background: rgba(0,0,0,.6); color: #fff; font-size: 11px; font-weight: 600; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
-.card { background: var(--card); border-radius: 18px; padding: 18px 20px; box-shadow: var(--shadow), 0 0 0 .5px var(--line); }
-.card h2 { margin-bottom: 14px; }
-.stat { display: flex; align-items: center; gap: 12px; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; cursor: pointer; transition: background .12s; }
-.stat:hover { background: var(--muted); }
-.stat .n { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; min-width: 34px; letter-spacing: -.02em; }
-.stat .l { color: var(--fg2); flex: 1; }
-.stat svg { color: var(--fg3); }
-.rings { display: flex; gap: 22px; }
-.ring { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: 1; }
-.ring .c { position: relative; width: 64px; height: 64px; }
-.ring .c svg { width: 64px; height: 64px; transform: rotate(-90deg); }
-.ring .c b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.ring .nm { font-size: 12.5px; color: var(--fg2); font-weight: 500; }
-.ring .rs { font-size: 11.5px; color: var(--fg3); margin-top: -6px; }
-.rl { display: flex; flex-direction: column; }
-.rl .it { padding: 10px 10px; margin: 0 -10px; border-radius: 10px; cursor: pointer; transition: background .12s; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+.card { display: flex; flex-direction: column; min-height: 200px; background: var(--card); border-radius: 18px; padding: 16px; }
+.ch { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; min-height: 28px; }
+.ch .mk { width: 28px; height: 28px; flex: none; border-radius: 8px; background: var(--muted2); color: var(--fg); display: flex; align-items: center; justify-content: center; }
+svg.st, svg.st * { stroke: none !important; }
+.ch .mk svg.st { width: 14px; height: 14px; }
+.ch .mk svg:not(.st) { color: var(--fg2); }
+.ch .tt { font-size: 14px; font-weight: 600; color: var(--fg); letter-spacing: -.01em; }
+.ch .more { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px 4px 8px; border-radius: 7px; color: var(--fg3); font-size: 12.5px; transition: background .12s, color .12s; }
+.ch .more:hover { background: var(--muted); color: var(--fg); }
+.ch .more svg { width: 14px !important; height: 14px !important; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1; }
+.tl { position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 18px; padding: 12px 14px; border-radius: 12px; background: var(--muted); cursor: pointer; transition: background .15s; }
+.tl:hover { background: var(--muted2); }
+.tl .top { display: flex; align-items: center; justify-content: space-between; color: var(--fg3); font-size: 12.5px; }
+.tl .top svg { color: var(--fg3); }
+.tl .n { font-size: 28px; font-weight: 650; letter-spacing: -.03em; font-variant-numeric: tabular-nums; line-height: 1; }
+.tl.zero .n { color: var(--fg3); }
+.tl .dot { position: absolute; top: 13px; right: 36px; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+.us { display: flex; flex-direction: column; gap: 14px; flex: 1; justify-content: center; }
+.u { display: grid; grid-template-columns: 18px 1fr auto; column-gap: 10px; row-gap: 7px; align-items: center; }
+.u .lg { width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; color: var(--fg); }
+.u .lg svg.st { width: 16px; height: 16px; }
+.u .nm { font-size: 13.5px; font-weight: 550; }
+.u .pc { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.u .bar { grid-column: 2 / 4; height: 4px; border-radius: 2px; background: var(--muted2); overflow: hidden; }
+.u .bar i { display: block; height: 100%; border-radius: 2px; transition: width .6s cubic-bezier(.2,.8,.2,1); }
+.u .rs { grid-column: 2 / 4; margin-top: -2px; font-size: 12px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.rl { display: flex; flex-direction: column; gap: 2px; }
+.rl .it { display: flex; flex-direction: column; padding: 8px 10px; margin: 0 -10px; border-radius: 10px; cursor: pointer; transition: background .12s; }
 .rl .it:hover { background: var(--muted); }
-.rl .t { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rl .t { font-weight: 550; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rl .s { color: var(--fg3); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding-bottom: 8px; }
+.empty .t { font-size: 13.5px; font-weight: 550; color: var(--fg2); }
+.empty .s { font-size: 12.5px; color: var(--fg3); }
+.empty kbd { font: inherit; font-size: 11.5px; padding: 1px 5px; border-radius: 5px; background: var(--muted2); color: var(--fg2); }
 .hd { display: flex; align-items: baseline; justify-content: space-between; }
+
+/* Velox-wide icon rules: Lucide glyphs in one size (17 px box ≈ 13 px glyph),
+   pointer cursor on anything clickable, icons turn white on hover. */
+svg:not([width="0"]):not(.st) { width: 17px !important; height: 17px !important; }
+button:not(:disabled), [role="button"], [role="option"], [role="menuitem"], [role="tab"], [role="radio"],
+a[href], select, summary, label.ctx-item, .row[data-id], .rrow, .nrow:not(.head), .file, .ws, .agent, .repo { cursor: pointer; }
+:root:not([data-light]) button:hover:not(:disabled) svg:not(.st),
+:root:not([data-light]) [role="option"]:hover svg, :root:not([data-light]) [role="menuitem"]:hover svg { color: #fff !important; }
+:root[data-light] button:hover:not(:disabled) svg:not(.st) { color: var(--fg) !important; }
+.resume, .choices {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.resume {margin:24px auto 0;justify-content:center}
+.resume button, .choices button, summary {padding:8px 11px;font-size:13px;border-radius:9px;color:var(--fg2);background:var(--muted);max-width:225px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.resume button:hover, .choices button:hover {background:var(--muted2);color:var(--fg)}
+.choices button[aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+details {margin-top:24px}
+summary {width:fit-content;margin-left:auto;background:transparent}
+.choices span {display:inline-flex;gap:2px}
+.choices button:focus-visible {outline:2px solid var(--accent)}
+.choices {justify-content:flex-end;margin-top:8px}
+.grid {grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr))}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 <div class="wrap">
   <div class="hello"><h1 id="hi">Hello</h1><p class="sub" id="date"></p>
     <label class="sbox"><span data-i="search"></span><input id="q" autocomplete="off" spellcheck="false" placeholder="Search or enter address"><button class="go" id="go" title="Go" data-i="arrow-right"></button></label>
   </div>
-  <div id="yt"></div>
-  <div class="section grid" id="cards"></div>
+  <div id="widgets"></div>
+  <details><summary>Customize start page</summary><div class="choices" id="choices"></div></details>
 </div>
 <script>
 const q = document.getElementById('q');
@@ -56,20 +94,61 @@ document.getElementById('go').onclick = go;
 setTimeout(() => q.focus(), 50);
 const greet = () => { const hr = new Date().getHours(); return hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'; };
 const resetIn = iso => { if (!iso) return ''; const s = (new Date(iso) - Date.now()) / 1000; if (s <= 0) return 'resets now'; if (s < 3600) return 'resets in ' + Math.round(s / 60) + ' min'; if (s < 86400) return 'resets in ' + Math.round(s / 3600) + ' h'; return 'resets in ' + Math.round(s / 86400) + ' d'; };
-function ring(u) {
-  const r = 27, C = 2 * Math.PI * r, svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 64 64');
-  const mk = (stroke, dash, op) => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', 32); c.setAttribute('cy', 32); c.setAttribute('r', r); c.setAttribute('stroke', stroke); c.setAttribute('stroke-width', 5); c.setAttribute('fill', 'none'); c.setAttribute('stroke-linecap', 'round'); c.setAttribute('opacity', op); if (dash != null) c.setAttribute('stroke-dasharray', dash + ' ' + C); return c; };
-  svg.append(mk(u.color, null, .16), mk(u.color, Math.max(0.001, C * Math.min(100, u.used) / 100), 1));
-  return h('div', { class: 'ring' }, h('div', { class: 'c' }, svg, h('b', {}, Math.round(u.used) + '%')), h('div', { class: 'nm' }, u.name), h('div', { class: 'rs' }, resetIn(u.reset)));
+// Brand marks are static markup from Velox itself (never page data).
+const mark = markup => { const t = document.createElement('template'); t.innerHTML = markup; const s = t.content.firstElementChild; if (s) s.classList.add('st'); return s; };
+const X_LOGO = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>';
+const head = (mk, title, more) => h('div', { class: 'ch' }, h('span', { class: 'mk' }, mk), h('span', { class: 'tt' }, title), more || null);
+const moreLink = (label, url) => h('a', { class: 'more', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url }); } }, label, icon('chevron-right'));
+function usageRow(u) {
+  const fill = h('i'); fill.style.width = Math.max(2, Math.min(100, u.used)) + '%';
+  fill.style.background = u.name === 'Gemini' ? 'linear-gradient(90deg, #1C7DFF, #9168C0, #D96570)' : u.color;
+  const parts = (u.windows || []).map(w => w.label + ' ' + Math.round(w.used) + '%');
+  const rs = resetIn(u.reset); if (rs) parts.push(rs);
+  return h('div', { class: 'u' }, h('span', { class: 'lg' }, u.logo ? mark(u.logo) : null), h('span', { class: 'nm' }, u.name), h('span', { class: 'pc' }, Math.round(u.used) + '%'),
+    h('div', { class: 'bar' }, fill), h('div', { class: 'rs' }, parts.join(' · ')));
+}
+function xTile(n, label, ic, url) {
+  return h('div', { class: 'tl' + (n ? '' : ' zero'), role: 'button', onclick: () => post({ kind: 'open', url }) },
+    h('div', { class: 'top' }, h('span', {}, label), icon(ic)), n ? h('span', { class: 'dot' }) : null, h('div', { class: 'n', title: n == null ? 'Count unavailable' : String(n) }, n ?? '—'));
 }
 function render(st) {
   document.title = 'Start';
   document.getElementById('hi').textContent = greet() + (st.name ? ', ' + st.name : '');
   document.getElementById('date').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   q.placeholder = 'Search with ' + (st.engine || 'your search engine') + ' or enter an address';
+  const labels = {recent:'Continue browsing',youtube:'YouTube',x:'X',usage:'AI usage',later:'Read later'};
+  const visible = st.widgets ?? Object.keys(labels);
+  const show = key => visible.includes(key);
+  const save = list => post({kind:'widgets', visible:list});
+  const choices = document.getElementById('choices');
+  const focusId = choices.contains(document.activeElement) && document.activeElement.id;
+  const order = [...visible, ...Object.keys(labels).filter(key => !show(key))];
+  choices.replaceChildren(...order.map((key,i) => {
+    const toggle = h('button', {id:'toggle-'+key, 'aria-pressed':String(show(key)),
+      onclick:()=>save(show(key)?visible.filter(x=>x!==key):[...visible,key])}, labels[key]);
+    const move = (delta, label, glyph) => {
+      const j = i + delta;
+      if (j < 0 || j >= visible.length) return null;
+      const title = 'Move '+labels[key]+' '+label;
+      return h('button',{id:label+'-'+key,title,'aria-label':title,onclick:()=>{
+        const next = [...visible];
+        [next[i],next[j]] = [next[j],next[i]];
+        save(next);
+      }},glyph);
+    };
+    return h('span',{},toggle,show(key)?move(-1,'earlier','↑'):null,show(key)?move(1,'later','↓'):null);
+  }),h('button',{id:'hide-all',onclick:()=>save([])},'Hide all'));
+  if (focusId) (document.getElementById(focusId)||document.getElementById('toggle-'+focusId.split('-')[1]))?.focus({preventScroll:true});
+  const resume = h('div',{id:'resume',class:'resume'});
+  if (show('recent')) {
+    if (st.project) resume.append(h('button',{onclick:()=>post({kind:'project-preview'}),title:st.preview||'Open local preview'},'Open preview'),
+      h('button',{onclick:()=>post({kind:'project-chat'})},st.pin||'Open agents'));
+    for (const tab of st.recent||[]) resume.append(h('button',{title:tab.title,onclick:()=>post({kind:'resume',tab:tab.id})},tab.title));
+  }
   // Subscriptions
-  const yt = document.getElementById('yt'); yt.replaceChildren();
-  if (Array.isArray(st.yt) && st.yt.length) {
+  const yt = h('div',{id:'yt'});
+  yt.className='';
+  if (show('youtube') && Array.isArray(st.yt) && st.yt.length) {
     yt.className = 'section';
     yt.append(h('div', { class: 'hd' }, h('h2', {}, 'New from your subscriptions'), h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: 'https://www.youtube.com/feed/subscriptions' }); } }, 'All', icon('chevron-right'))),
       h('div', { class: 'row' }, st.yt.slice(0, 12).map(v => {
@@ -80,15 +159,32 @@ function render(st) {
       })));
   }
   // Cards
-  const cards = document.getElementById('cards'); cards.replaceChildren();
-  if (st.x && typeof st.x === 'object') {
-    cards.append(h('div', { class: 'card' }, h('h2', {}, 'X'),
-      h('div', { class: 'stat', onclick: () => post({ kind: 'open', url: 'https://x.com/notifications' }) }, h('span', { class: 'n' }, st.x.n), h('span', { class: 'l' }, st.x.n === 1 ? 'new notification' : 'new notifications'), icon('bell')),
-      h('div', { class: 'stat', onclick: () => post({ kind: 'open', url: 'https://x.com/messages' }) }, h('span', { class: 'n' }, st.x.dm), h('span', { class: 'l' }, st.x.dm === 1 ? 'unread message' : 'unread messages'), icon('mail'))));
+  const blocks = {recent:resume,youtube:yt};
+  if (show('x') && st.x && typeof st.x === 'object') {
+    const updated = st.x.updated ? new Date(st.x.updated).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+    const status = st.x.signedOut ? 'Sign in' : st.x.stale ? (updated ? 'Last updated '+updated : 'Unavailable') : updated || 'Open';
+    blocks.x = (h('div', { class: 'card' }, head(mark(X_LOGO), 'X', moreLink(status, 'https://x.com/home')),
+      h('div', { class: 'tiles' },
+        xTile(st.x.n, 'Notifications', 'bell', 'https://x.com/notifications'),
+        xTile(st.x.dm, 'Messages', 'mail', 'https://x.com/messages'))));
   }
-  if (st.usage && st.usage.length) cards.append(h('div', { class: 'card' }, h('h2', {}, 'AI usage'), h('div', { class: 'rings' }, st.usage.map(ring))));
-  cards.append(h('div', { class: 'card' }, h('div', { class: 'hd' }, h('h2', {}, 'Read later'), st.laterCount ? h('a', { class: 'link', href: '#', onclick: e => { e.preventDefault(); post({ kind: 'open', url: 'velox://later' }); } }, st.laterCount + ' saved', icon('chevron-right')) : null),
+  if (show('usage') && st.usage && st.usage.length) blocks.usage = (h('div', { class: 'card' }, head(icon('gauge'), 'AI usage'), h('div', { class: 'us' }, st.usage.map(usageRow))));
+  if (show('later')) blocks.later = (h('div', { class: 'card' }, head(icon('bookmark'), 'Read later', st.laterCount ? moreLink(st.laterCount + ' saved', 'velox://later') : null),
     st.later.length ? h('div', { class: 'rl' }, st.later.map(it => h('div', { class: 'it', onclick: () => post({ kind: 'open', id: it.id, url: it.url }) }, h('div', { class: 't' }, it.title || it.url), h('div', { class: 's' }, it.summary || it.host))))
-      : h('div', { class: 'none', style: 'padding:4px 0' }, 'Nothing saved — press ⌘D on a page to keep it for later.')));
+      : h('div', { class: 'empty' }, h('div', { class: 't' }, 'Nothing saved yet'), h('div', { class: 's' }, 'Press ', h('kbd', {}, '⌘D'), ' on any page to keep it for later.'))));
+  const widgets = document.getElementById('widgets');
+  widgets.replaceChildren();
+  let grid;
+  for (const key of visible) {
+    const block = blocks[key];
+    if (!block?.childElementCount) continue;
+    if (block === resume || block === yt) {
+      widgets.append(block);
+      grid = null;
+    } else {
+      if (!grid) widgets.append(grid = h('div',{class:'section grid'}));
+      grid.append(block);
+    }
+  }
 }
 </script>

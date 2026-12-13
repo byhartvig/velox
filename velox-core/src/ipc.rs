@@ -193,3 +193,207 @@ pub type AiClisPayload = Vec<DiscoveredAiCli>;
 pub type AiResponsePayload = AiCliResponse;
 pub type ConfigPayload = VeloxConfig;
 pub type PopupsPayload = Vec<PopupSummary>;
+
+pub const MAX_AGENT_REQUEST_BYTES: usize = 96 * 1024;
+pub const MAX_AGENT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_AGENT_TEXT_BYTES: usize = 256 * 1024;
+pub const AGENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+pub fn agent_socket_path() -> std::path::PathBuf {
+    crate::data_dir().join("agent.sock")
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRequest {
+    pub session: String,
+    pub agent: String,
+    pub thread: Option<String>,
+    pub command: AgentCommand,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentCommand {
+    ListTabs,
+    OpenTab {
+        url: String,
+        workspace_id: Option<String>,
+        activate: Option<bool>,
+        thread: Option<String>,
+    },
+    Context,
+    Tab {
+        tab_id: String,
+        action: AgentAction,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentAction {
+    CloseTab,
+    ActivateTab,
+    ReleaseTab,
+    Navigate {
+        url: String,
+    },
+    Back,
+    Forward,
+    Reload,
+    Wait {
+        until: AgentWait,
+        selector: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    Read,
+    Snapshot,
+    Html {
+        target: AgentTarget,
+    },
+    Find {
+        selector: Option<String>,
+        text: Option<String>,
+    },
+    Click {
+        target: AgentTarget,
+    },
+    DoubleClick {
+        target: AgentTarget,
+    },
+    Hover {
+        target: AgentTarget,
+    },
+    Type {
+        target: AgentTarget,
+        text: String,
+    },
+    Press {
+        key: String,
+        modifiers: Option<Vec<AgentModifier>>,
+    },
+    Select {
+        target: AgentTarget,
+        value: String,
+    },
+    Scroll {
+        target: Option<AgentTarget>,
+        dx: Option<f64>,
+        dy: Option<f64>,
+    },
+    Drag {
+        from: AgentTarget,
+        to: AgentTarget,
+    },
+    Screenshot,
+    Evaluate {
+        script: String,
+        mode: Option<AgentEvalMode>,
+    },
+    Console,
+    Network,
+    Cookies,
+    Storage,
+    Upload {
+        target: AgentTarget,
+        path: String,
+    },
+    Downloads,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum AgentTarget {
+    Ref {
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    Point {
+        x: f64,
+        y: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentWait {
+    Load,
+    Selector,
+    NetworkIdle,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentModifier {
+    Shift,
+    Control,
+    Option,
+    Command,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentEvalMode {
+    Expression,
+    Body,
+}
+
+/// Truncate to whole milliseconds before giving a deadline to Darwin's socket
+/// options. Near an exact second, rounding a fractional microsecond up can
+/// otherwise produce an invalid timeval with 1,000,000 microseconds.
+fn agent_socket_budget(deadline: std::time::Instant) -> std::io::Result<std::time::Duration> {
+    let milliseconds = deadline
+        .saturating_duration_since(std::time::Instant::now())
+        .as_millis();
+    if milliseconds == 0 {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    Ok(std::time::Duration::from_millis(milliseconds as u64))
+}
+
+pub fn read_agent_frame(
+    stream: &std::os::unix::net::UnixStream,
+    limit: usize,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<Vec<u8>>> {
+    struct Reader<'a> {
+        stream: &'a std::os::unix::net::UnixStream,
+        deadline: std::time::Instant,
+    }
+    impl std::io::Read for Reader<'_> {
+        fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+            self.stream
+                .set_read_timeout(Some(agent_socket_budget(self.deadline)?))?;
+            self.stream.read(data)
+        }
+    }
+    crate::review::read_frame(
+        &mut std::io::BufReader::new(Reader {
+            stream,
+            deadline: std::time::Instant::now() + timeout,
+        }),
+        limit,
+    )
+}
+
+pub fn write_agent_frame(
+    mut stream: &std::os::unix::net::UnixStream,
+    data: &[u8],
+    timeout: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let deadline = std::time::Instant::now() + timeout;
+    for mut pending in [data, b"\n"] {
+        while !pending.is_empty() {
+            stream.set_write_timeout(Some(agent_socket_budget(deadline)?))?;
+            match stream.write(pending) {
+                Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                Ok(sent) => pending = &pending[sent..],
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}

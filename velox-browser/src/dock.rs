@@ -21,6 +21,13 @@ static CLAUDE_SVG: &str = include_str!("../assets/brands/claude.svg");
 static GEMINI_SVG: &str = include_str!("../assets/brands/gemini.svg");
 static OPENAI_SVG: &str = include_str!("../assets/brands/openai.svg");
 
+/// Brand logo markup for HTML pages (Claude, Gemini, ChatGPT by usage index), sized by CSS.
+/// OpenAI's monochrome mark follows the text colour.
+pub fn brand_svg(index: usize) -> String {
+    let svg = match index { 0 => CLAUDE_SVG, 1 => GEMINI_SVG, _ => OPENAI_SVG };
+    svg.replace(r#" width="48" height="48""#, "").replace(r##"fill="#000""##, r#"fill="currentColor""#)
+}
+
 /// Full-color brand logo (not a template image).
 pub fn brand_logo(name: &str, size: CGFloat) -> Option<Retained<NSImage>> {
     let svg = match name {
@@ -47,6 +54,9 @@ objc2::define_class!(
     impl DockButton {
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _e: &objc2_app_kit::NSEvent) {
+            if self.tag() >= 10_000 {
+                if let Some(layer) = self.layer() { crate::avatars::tilt(&layer); }
+            }
             crate::app::on_dock_hover(self.tag(), true);
         }
 
@@ -82,6 +92,7 @@ pub struct Dock {
     content: Retained<NSView>,
     views: Vec<Retained<NSView>>,
     anchors: Vec<(isize, CGRect)>,
+    pub moods: std::collections::HashMap<isize, crate::avatars::Mood>,
     pub launcher_button: Option<Retained<DockButton>>,
 }
 
@@ -94,6 +105,7 @@ pub struct DockItem {
     pub active: bool,
     /// Share of the AI limit used (0…1), drawn as a ring in the brand colors
     pub ring: Option<f64>,
+    pub avatar: Option<(&'static crate::avatars::Avatar, crate::avatars::Mood)>,
 }
 
 pub struct RingIvars {
@@ -212,7 +224,7 @@ impl Dock {
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(&content));
         theme::glass_set_content(&panel, &scroll);
-        Self { panel, scroll, content, views: Vec::new(), anchors: Vec::new(), launcher_button: None }
+        Self { panel, scroll, content, views: Vec::new(), anchors: Vec::new(), moods: Default::default(), launcher_button: None }
     }
 
     /// Height for the AI pair + separator + apps + "+".
@@ -235,6 +247,10 @@ impl Dock {
             v.removeFromSuperview();
         }
         self.anchors.clear();
+        let previous = std::mem::take(&mut self.moods);
+        if let Some(launcher) = &self.launcher_button {
+            launcher.setHidden(!items.iter().any(|i| i.tag == T3_LAUNCHER_TAG));
+        }
         let mut y = content_height - 6.0 - ITEM;
         for (n, it) in items.iter().enumerate() {
             // Quiet divider between the AI pair and the apps
@@ -279,17 +295,48 @@ impl Dock {
                 b.setAction(Some(sel!(onDockItem:)));
                 if it.tag >= 100 {
                     let menu = objc2_app_kit::NSMenu::new(mtm);
+                    // Pinned T3 chats use tags from 10 000; web apps from 100.
+                    let pinned = it.tag >= 10_000;
                     let item = objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
                         objc2_app_kit::NSMenuItem::alloc(mtm),
-                        &NSString::from_str("Remove from dock"),
-                        Some(sel!(onDockRemove:)),
+                        &NSString::from_str(if pinned { "Unpin chat" } else { "Remove from dock" }),
+                        Some(if pinned { sel!(onDockUnpin:) } else { sel!(onDockRemove:) }),
                         &NSString::from_str(""),
                     );
-                    item.setTag(it.tag - 100);
+                    item.setTag(if pinned { it.tag } else { it.tag - 100 });
                     item.setTarget(Some(target));
+                    if let Some((current, _)) = it.avatar {
+                        let choices = objc2_app_kit::NSMenu::new(mtm);
+                        for (i, avatar) in crate::avatars::ALL.iter().enumerate() {
+                            let entry = objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+                                objc2_app_kit::NSMenuItem::alloc(mtm), &NSString::from_str(avatar.name),
+                                Some(sel!(onDockPinStyle:)), &NSString::from_str(""),
+                            );
+                            entry.setTag(it.tag * 100 + i as isize);
+                            entry.setTarget(Some(target));
+                            entry.setImage(avatar.image(20).as_deref());
+                            if avatar.key == current.key {
+                                entry.setState(objc2_app_kit::NSControlStateValueOn);
+                            }
+                            choices.addItem(&entry);
+                        }
+                        let parent = objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+                            objc2_app_kit::NSMenuItem::alloc(mtm), &NSString::from_str("Change avatar"),
+                            None, &NSString::from_str(""),
+                        );
+                        parent.setSubmenu(Some(&choices));
+                        menu.addItem(&parent);
+                        menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+                    }
                     menu.addItem(&item);
                     b.setMenu(Some(&menu));
                 }
+            }
+            // White on hover for plain icons; pins and brand logos keep their colours.
+            if it.image.is_some() {
+                crate::hover::attach_cursor(&b);
+            } else {
+                crate::hover::attach(&b);
             }
             let f = b.frame();
             if let Some(left) = it.ring {
@@ -309,6 +356,12 @@ impl Dock {
             } else {
                 let v: Retained<NSView> = b.into_super().into_super().into_super();
                 self.content.addSubview(&v);
+                if let Some((avatar, mood)) = it.avatar {
+                    self.moods.insert(it.tag, mood);
+                    v.setWantsLayer(true);
+                    let changed = previous.get(&it.tag).is_some_and(|old| *old != mood);
+                    avatar.attach(&v, mood, it.tag, changed);
+                }
                 self.views.push(v);
             }
             y -= ITEM + GAP;
@@ -437,6 +490,16 @@ fn reset_text(iso: &str) -> Option<String> {
 
 // ---- Web app panel -----------------------------------------------------------------------------
 
+/// Keeps a pill button's Lucide chevron image view at its right edge.
+fn place_chevron(button: &NSButton) {
+    let size = button.bounds().size;
+    for v in button.subviews().iter() {
+        if objc2_foundation::NSObjectProtocol::isKindOfClass(&**v, <objc2_app_kit::NSImageView as objc2::ClassType>::class()) {
+            v.setFrame(CGRect::new(CGPoint::new(size.width - 21.0, (size.height - 17.0) / 2.0), CGSize::new(17.0, 17.0)));
+        }
+    }
+}
+
 pub struct AppPanel {
     pub root: Retained<NSView>,
     pub web_view: Retained<objc2_web_kit::WKWebView>,
@@ -463,10 +526,23 @@ impl AppPanel {
             title.setFont(Some(&theme::font_regular(12.5)));
             title.setTextColor(Some(&palette.text_secondary));
         }
+        let pin = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::ZERO);
+        pin.setBordered(false);
+        pin.setTitle(&NSString::from_str(""));
+        pin.setImage(icons::icon("pin", 13.0).as_deref());
+        pin.setContentTintColor(Some(&palette.text_tertiary));
+        pin.setToolTip(Some(&NSString::from_str("Pin this chat to the dock")));
+        unsafe {
+            pin.setTarget(Some(target));
+            pin.setAction(Some(sel!(onT3PinToDock:)));
+        }
+        me.root.addSubview(&pin);
+        crate::hover::attach(&pin);
+        me.buttons.insert(0, pin);
         let changes = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::ZERO);
         changes.setBordered(false);
         changes.setTitle(&NSString::from_str(""));
-        changes.setImage(icons::icon("git-compare", 14.0).as_deref());
+        changes.setImage(icons::icon("git-compare", 13.0).as_deref());
         changes.setContentTintColor(Some(&palette.text_tertiary));
         changes.setToolTip(Some(&NSString::from_str("Changes")));
         unsafe {
@@ -474,27 +550,49 @@ impl AppPanel {
             changes.setAction(Some(sel!(onChanges:)));
         }
         me.root.addSubview(&changes);
+        crate::hover::attach(&changes);
         me.buttons.insert(0, changes);
+        let browser = NSButton::initWithFrame(NSButton::alloc(mtm),CGRect::ZERO);
+        browser.setBordered(false);
+        browser.setToolTip(Some(&NSString::from_str("Choose browser tab (#)")));
+        browser.setImage(icons::icon("globe",17.).as_deref());
+        browser.setContentTintColor(Some(&palette.text_secondary));
+        unsafe {browser.setTarget(Some(target));browser.setAction(Some(sel!(onChatBrowser:)));}
+        me.root.addSubview(&browser);
+        crate::hover::attach(&browser);
+        me.buttons.insert(0,browser);
         let pill = NSButton::initWithFrame(NSButton::alloc(mtm), CGRect::ZERO);
         pill.setBordered(false);
-        pill.setImage(icons::icon("git-branch", 13.0).as_deref());
+        pill.setImage(icons::icon("git-branch", 17.0).as_deref());
         pill.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
         pill.setImageHugsTitle(true);
         pill.setFont(Some(&theme::font_semibold(12.5)));
         pill.setContentTintColor(Some(&palette.text_primary));
         pill.setToolTip(Some(&NSString::from_str("Switch branch")));
         pill.setWantsLayer(true);
-        if let Some(layer) = pill.layer() {
-            layer.setCornerRadius(8.0);
-            let fill = if palette.is_dark { objc2_app_kit::NSColor::colorWithWhite_alpha(1.0, 0.08) } else { objc2_app_kit::NSColor::colorWithWhite_alpha(0.0, 0.05) };
-            layer.setBackgroundColor(Some(&fill.CGColor()));
-        }
+
         unsafe {
             pill.setTarget(Some(target));
             pill.setAction(Some(sel!(onT3Branch:)));
         }
         me.root.addSubview(&pill);
+        crate::hover::attach(&pill);
         me.branch = Some(pill);
+        // No fill; 15 pt icons like the T3 composer's attach and mic buttons.
+        for b in me.buttons.iter() {
+            if let Some(name) = b.toolTip().map(|t| t.to_string()) {
+                let icon = match name.as_str() {
+                    "Pin this chat to the dock" => "pin",
+                    "Changes" => "git-compare",
+                    "Close" => "x",
+                    _ => "",
+                };
+                if !icon.is_empty() {
+                    // Lucide glyphs fill ~3/4 of their 24-unit box: 17 pt box ≈ 13 pt glyph.
+                    b.setImage(icons::icon(icon, 17.0).as_deref());
+                }
+            }
+        }
         me.web_view.layer().inspect(|l| l.setCornerRadius(0.0));
         me.layout(height);
         me
@@ -507,8 +605,17 @@ impl AppPanel {
                 &[unsafe { objc2_app_kit::NSFontAttributeName }, unsafe { objc2_app_kit::NSForegroundColorAttributeName }],
                 &[&*theme::font_semibold(12.5) as &objc2::runtime::AnyObject, &*palette.text_primary as &objc2::runtime::AnyObject],
             );
-            let title = unsafe { objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&format!(" {text}  ⌄")), &attrs) };
+            // Trailing room for the Lucide chevron (an image view at the right edge).
+            let title = unsafe { objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(&format!(" {text}      ")), &attrs) };
             pill.setAttributedTitle(&title);
+            let has_chevron = pill.subviews().iter().any(|v| objc2_foundation::NSObjectProtocol::isKindOfClass(&**v, <objc2_app_kit::NSImageView as objc2::ClassType>::class()));
+            if !has_chevron {
+                let chevron = objc2_app_kit::NSImageView::initWithFrame(objc2_app_kit::NSImageView::alloc(pill.mtm()), CGRect::ZERO);
+                chevron.setImage(icons::icon("chevron-down", 17.0).as_deref());
+                chevron.setContentTintColor(Some(&palette.text_tertiary));
+                pill.addSubview(&chevron);
+            }
+            place_chevron(pill);
         }
     }
 
@@ -543,6 +650,7 @@ impl AppPanel {
                     b.setAction(Some(action));
                 }
                 root.addSubview(&b);
+                crate::hover::attach(&b);
                 buttons.push(b);
             }
             title
@@ -562,25 +670,41 @@ impl AppPanel {
         self.layout_size(CGSize::new(APP_WIDTH, height));
     }
 
+    pub fn set_pin_state(&self, pinned:bool, palette:&ThemePalette) {
+        if self.branch.is_none() {return}
+        if let Some(button)=self.buttons.iter().find(|button|button.action()==Some(sel!(onT3PinToDock:))) {
+            let label=NSString::from_str(if pinned {"Unpin this chat from the dock"}else{"Pin this chat to the dock"});
+            button.setToolTip(Some(&label));
+            button.setContentTintColor(Some(if pinned {&palette.accent}else{&palette.text_tertiary}));
+            button.setImage(icons::icon(if pinned {"check"}else{"pin"},14.).as_deref());
+        }
+    }
+
     pub fn set_title(&self, name: &str) {
         if let Some(title) = &self.title {
             title.setStringValue(&NSString::from_str(name));
+            title.setToolTip(Some(&NSString::from_str(name)));
         }
     }
 
     pub fn layout_size(&self, size: CGSize) {
         let (width, height) = (size.width, size.height);
         self.root.setFrameSize(size);
-        let right = 16.0 + self.buttons.len() as CGFloat * 30.0;
+        // T3 header: 24 pt controls, the same size as the T3 composer's.
+        let t3 = self.branch.is_some();
+        // T3 header controls match the composer's 32 pt attach and mic buttons.
+        let (size, step) = if t3 { (32.0, 32.0) } else { (28.0, 30.0) };
+        let right = 16.0 + self.buttons.len() as CGFloat * step;
         let top_inset = if let Some(pill) = &self.branch {
-            let fit = pill.fittingSize().width + 16.0;
-            let pill_w = fit.clamp(90.0, (width * 0.55).max(90.0));
-            pill.setFrame(CGRect::new(CGPoint::new(12.0, height - 38.0), CGSize::new(pill_w, 28.0)));
+            let fit = pill.fittingSize().width + 14.0;
+            let pill_w = fit.clamp(84.0, (width * 0.55).max(84.0));
+            pill.setFrame(CGRect::new(CGPoint::new(10.0, height - 39.0), CGSize::new(pill_w, size)));
+            place_chevron(pill);
             if let Some(title) = &self.title {
-                let x = 12.0 + pill_w + 10.0;
+                let x = 10.0 + pill_w + 8.0;
                 title.setFrame(CGRect::new(CGPoint::new(x, height - 31.0), CGSize::new((width - x - right).max(0.0), 16.0)));
             }
-            46.0
+            48.0
         } else if let Some(title) = &self.title {
             title.setFrame(CGRect::new(CGPoint::new(18.0, height - 32.0), CGSize::new(width - 100.0, 18.0)));
             44.0
@@ -588,7 +712,9 @@ impl AppPanel {
             6.0
         };
         for (i, button) in self.buttons.iter().rev().enumerate() {
-            button.setFrame(CGRect::new(CGPoint::new(width - 36.0 - i as CGFloat * 30.0, height - 36.0), CGSize::new(28.0, 28.0)));
+            let y = if t3 { height - 39.0 } else { height - 36.0 };
+            let x = if t3 { width - 8.0 - size - i as CGFloat * step } else { width - 36.0 - i as CGFloat * 30.0 };
+            button.setFrame(CGRect::new(CGPoint::new(x, y), CGSize::new(size, size)));
         }
         if self.branch.is_some() {
             self.web_view.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width, height - top_inset)));

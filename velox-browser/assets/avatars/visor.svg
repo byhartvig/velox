@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="frame" x2="0%" y2="100%">
+      <stop stop-color="#fcfdff"/>
+      <stop offset=".46" stop-color="#bcc4d1"/>
+      <stop offset=".82" stop-color="#808796"/>
+      <stop offset="1" stop-color="#d9dfea"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="30%" y1="0%" x2="60%" y2="100%">
+      <stop stop-color="#353844"/>
+      <stop offset=".42" stop-color="#11131b"/>
+      <stop offset="1" stop-color="#030409"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(TILT 32 32)">
+    <!-- shell -->
+    <rect x="1" y="24" width="62" height="19" rx="6" fill="#545966"/>
+    <rect x="1" y="25" width="62" height="13" rx="5" fill="url(#frame)"/>
+    <rect x="4" y="8" width="56" height="49" rx="21" fill="url(#frame)" stroke="#858c99" stroke-width="1.2"/>
+    <rect x="7" y="12" width="50" height="40" rx="17" fill="url(#glass)" stroke="#333640" stroke-width="1.8"/>
+    <path d="M12 25Q15 14 29 15H37Q20 17 12 25" fill="#fff" opacity=".34"/>
+    <!-- eyes -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="EXPRESSION" stroke="LIGHT" stroke-width="13" opacity=".09"/>
+      <path d="EXPRESSION" stroke="LIGHT" stroke-width="8" opacity=".25"/>
+      <path d="EXPRESSION" stroke="LIGHT" stroke-width="5.8"/>
+      <path d="EXPRESSION" stroke="CORE" stroke-width="2.8"/>
+    </g>
+  </g>
+</svg>

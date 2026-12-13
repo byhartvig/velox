@@ -40,3 +40,5 @@ pub fn db_path() -> PathBuf {
 pub fn ipc_socket_path() -> PathBuf {
     data_dir().join("ipc.sock")
 }
+
+pub mod providers;

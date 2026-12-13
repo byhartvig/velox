@@ -44,6 +44,11 @@ fn body_of(name: &str) -> Option<&'static str> {
         .map(|i| idx[i].body)
 }
 
+/// Inner SVG markup of a Lucide icon (24×24 viewBox), for HTML pages.
+pub fn body(name: &str) -> Option<&'static str> {
+    body_of(name)
+}
+
 pub fn exists(name: &str) -> bool {
     body_of(name).is_some()
 }
@@ -53,7 +58,13 @@ thread_local! {
 }
 
 /// Lucide icon as a template `NSImage` at `size` points (stroke 1.75 for a calm, Apple-like weight).
+/// One icon size across the browser: a 17 pt box draws a ~13 pt Lucide glyph.
+pub const UI_ICON: CGFloat = 17.0;
+
 pub fn icon(name: &str, size: CGFloat) -> Option<Retained<NSImage>> {
+    // Every UI icon (toolbar, dock, headers, menus, chips) gets the same size; only large
+    // illustrations such as placeholders keep their own.
+    let size = if (11.0..=20.0).contains(&size) { UI_ICON } else { size };
     let key = (name.to_string(), (size * 10.0) as u32);
     if let Some(img) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return Some(img);

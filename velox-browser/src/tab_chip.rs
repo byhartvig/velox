@@ -78,6 +78,10 @@ impl TabChip {
         b.setHidden(!self.is_active());
     }
 
+    pub fn tab_tag(&self) -> Option<isize> {
+        self.close_button().map(|button| button.tag())
+    }
+
     fn is_active(&self) -> bool {
         self.identifier().map(|s| s.to_string() == "active").unwrap_or(false)
     }

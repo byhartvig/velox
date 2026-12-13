@@ -2,6 +2,9 @@
 name = "velox-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
 
 [dependencies]
 serde.workspace = true
@@ -10,3 +13,6 @@ toml.workspace = true
 rusqlite.workspace = true
 url.workspace = true
 chrono.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
