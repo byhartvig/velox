@@ -225,4 +225,6 @@ Keep the search launcher above the workspace’s pins, including when the dock a
 
 ## Public website
 
-Use a white canvas and system type, with ink #141519 and muted #60636d. Reserve indigo #485ce1 for the active tour item, focus and small indicators. Center the introduction and place the actual browser window above the tour controls. Use the same sample project for the preview and inspector. Keep the setup commands selectable, and show a source build until a full public release provides the installer, matching checksum and appcast. At 650 px and below, show a single description under the three selectors. Respect reduced motion for transitions, scrolling and preview changes.
+Use system type, a white canvas, ink #141519 and muted #60636d. Indigo #485ce1 marks selections and focus. Pair a left-aligned introduction with the interactive browser tour above 960 px. Stack them below that width. The tour uses the same sample project for preview and inspection.
+
+Keep provider logos monochrome at rest. Use 12 px corners on the example panels. Let people drag the split view or use arrow keys. Display all 24 features by default, grouped by task with filters. Reflow from three columns to two at 960 px and one at 700 px. Use short ease-out entrances and respect reduced motion. Show source instructions until a complete release provides the installer, matching checksum and appcast.

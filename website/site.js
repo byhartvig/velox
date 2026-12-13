@@ -54,3 +54,29 @@ copy.onclick = async () => {
   clearTimeout(timer);
   timer = setTimeout(() => { label.textContent = 'Copy'; }, 2400);
 };
+
+const filters = document.querySelector('.filters');
+const entries = document.querySelectorAll('.catalog article');
+filters.hidden = false;
+filters.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const group = button.dataset.group;
+  for (const option of filters.children) option.setAttribute('aria-pressed', String(option === button));
+  for (const entry of entries) entry.hidden = group !== 'all' && entry.dataset.kind !== group;
+});
+
+const divider = document.querySelector('.panes input');
+divider.oninput = () => divider.parentElement.style.setProperty('--left', divider.value + '%');
+
+if (!reduced.matches && 'IntersectionObserver' in window) {
+  const observer = new IntersectionObserver(items => {
+    for (const {target, isIntersecting} of items) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      target.animate([{opacity: 0, translate: '0 10px'}, {opacity: 1, translate: '0 0'}],
+        {duration: 230, fill: "backwards", delay: target.matches(".reply") ? 200 : target.matches(".message") ? 60 : 0, easing: 'ease-out'});
+    }
+  });
+  document.querySelectorAll('.integrations, .sample, .message, .reply, .library h2, .setup, .faq').forEach(el => observer.observe(el));
+}
